@@ -11,9 +11,9 @@ FORBIDDEN = {
     '.candidate', '.payload', '.nz9raw', '.zip', '.7z', '.gz', '.xz', '.tar',
 }
 TOP_LEVEL = {
-    '.gitignore', 'AGENTS.md', 'COPYING', 'LICENSES', 'NOTICE.md', 'README.md',
-    'docs', 'publication-manifest.json', 'qemu', 'tests', 'tools', 'zf_qemu',
-    'config.example.json', 'requirements.txt',
+    '.gitignore', '.python-version', 'AGENTS.md', 'COPYING', 'LICENSES', 'NOTICE.md', 'README.md',
+    'docs', 'publication-manifest.json', 'pyproject.toml', 'uv.lock', 'qemu', 'tests', 'tools', 'zf_qemu',
+    'config.example.json',
 }
 PRIVATE = (
     re.compile(r'(?i)\b[a-z]:[/\\](?:users|nikon-firmware|codexscratch)[/\\]'),

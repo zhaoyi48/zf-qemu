@@ -3,6 +3,9 @@
  * Native initialization matches these interfaces; physical IP identity and
  * Nikon interrupt routing are unproved. No IRQ is wired to a guessed GIC pin.
  */
+
+#include "system/address-spaces.h"
+#include "system/memory.h"
 #define Z9_PCIE_DBI UINT64_C(0x1a800000)
 #define Z9_PCIE_ATU (Z9_PCIE_DBI + 0x300000)
 #define Z9_PCIE_CPU_WINDOW UINT64_C(0x600000000)
@@ -216,10 +219,10 @@ static uint64_t z9_pcie_cpu_access(NikonZ9State *s, hwaddr addr,
                 for (unsigned b = 0; b < size; b++) {
                     bytes[b] = value >> (b * 8);
                 }
-                cpu_physical_memory_write(addr, bytes, size);
+                address_space_write(&address_space_memory, addr, MEMTXATTRS_UNSPECIFIED, bytes, size);
                 return 0;
             }
-            cpu_physical_memory_read(addr, bytes, size);
+            address_space_read(&address_space_memory, addr, MEMTXATTRS_UNSPECIFIED, bytes, size);
             value = 0;
             for (unsigned b = 0; b < size; b++) {
                 value |= (uint64_t)bytes[b] << (b * 8);

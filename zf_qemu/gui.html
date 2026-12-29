@@ -22,7 +22,7 @@
   <aside class="left-rail">
     <div class="toolbar"><button id="start">启动</button><button id="stop">停止</button><button id="refresh">刷新</button><span id="meta">未启动</span></div>
     <section class="readouts"><div class="readout-title"><h2>设备状态 / 日志</h2><button class="control" id="raw-toggle" style="color:#222;background:#e9ecea">原始 JSON</button></div><div class="status-grid" id="state"></div><details open><summary>运行与输入日志</summary><pre class="raw" id="session-log">等待会话</pre></details><details id="raw"><summary>原始状态属性</summary><pre class="raw" id="raw-json">等待会话</pre></details></section>
-    <p class="left-footer">画面缓存刷新 3 FPS · 控件按原生 QEMU 输入模型驱动</p>
+    <p class="left-footer">画面直传 · 最高 30 FPS · 控件按原生 QEMU 输入模型驱动</p>
   </aside>
   <section class="camera" aria-label="Nikon Zf 相机控制器">
     <div class="top">
@@ -98,7 +98,7 @@
     meta.classList.toggle('error',!!p.error||!!operationError);meta.title=operationError||p.error||p.run||'';
     $('start').disabled=!!pendingLifecycle||label==='运行中';$('stop').disabled=!!pendingLifecycle||['未启动','已停止'].includes(label);
   };
-  const renderImage=(id,payload)=>{const image=$(id);if(payload){const src='data:image/png;base64,'+payload;if(image.getAttribute('src')!==src)image.src=src}else image.removeAttribute('src')};
+  const renderImage=(id,entry)=>{const image=$(id);if(entry&&!entry.blank&&entry.v){const src='/api/frame/'+id+'.png?v='+entry.v;if(image.getAttribute('src')!==src)image.src=src}else image.removeAttribute('src')};
   const setActive=(sel,val,attr)=>q(sel).forEach(b=>b.classList.toggle('active',b.dataset[attr]===val));
   const ROWKEY={0:'row0',2:'row2',5:'row5'};const showRetroCode=(row,res)=>{const note=document.querySelector('.small-note');if(!note)return;const codes=res&&res.codes||{};const code=codes[ROWKEY[row]];const pos=res&&res.position;const parts=['row'+row];if(code!==undefined)parts.push('固件位置码 '+code);else if(codes.error)parts.push('码读取失败：'+codes.error);if(pos&&pos.mask!==null&&pos.mask!==undefined)parts.push('掩码 '+pos.mask);if(pos&&pos.label)parts.push('标签 '+pos.label);if(pos&&pos.confirmed===false)parts.push('标签↔刻度为假定');note.textContent='复古拨盘 '+parts.join(' · ');};const moveRetro=(row,position)=>{setRetro(row,position);api('/api/control',{kind:'retro',row:row,position:Number(position)}).then(res=>{showRetroCode(row,res);refresh()}).catch(err=>{setRetro(row,position);showError(err)})};const setRetro=(row,value)=>{const labels=retroLabels[row],max=labels.length-1;value=Math.max(0,Math.min(max,Number(value)));retroValues[row]=value;const label=labels[value];const range=document.querySelector(`[data-retro-range="${row}"]`);if(range){const map=retroSliderMap[row];range.value=map?map.indexOf(value):value;}$(`retro-value-${row}`).textContent=label;$(`retro-label-${row}`).textContent=label;let angle;if(row===2)angle=90+(value/max)*300;else if(row===0)angle=270+value*18;else angle=value===19?90:405-value*15;$(`retro-knob-${row}`).style.setProperty('--angle',angle+'deg');};
   const updateMode=mode=>{const name=modeNames[String(mode)]||'M';setActive('[data-mode]',name,'mode');$('adjustment-note').textContent=name==='M'?'M 档：快门与光圈可调':'非 M 档：快门 / 光圈可能受模式与镜头限制'};
@@ -110,23 +110,29 @@
       entry.signature=signature;const node=jsonNode(value,key),old=entry.row.children[1];if(old)old.replaceWith(node);else entry.row.append(node);
     }
   };
-  const render=p=>{const s=p.state||{},panel=parse(s['zf-panel-state'])||{},top=parse(s['zf-toplcd-state'])||{},mode=modeNames[String(s['mcu-mode-adc'])]||'M',near=s['eye-near']===true,lever=s['mcu-mode-lever']==='pos1'?'video':s['mcu-mode-lever']==='pos2'?'monochrome':'photo';lastPayload=p;renderLens(p);renderLifecycle(p);renderImage('lcd',p.lcd);renderImage('evf',p.evf);$('evf-state').textContent=panel.evf?.blank?'信号等待':panel.evf?.frames?`帧 ${panel.evf.frames}`:'信号等待';setActive('[data-eye-near]',String(near),'eyeNear');$('eye-label').textContent=near?'接近':'远离';setActive('[data-camera-lever]',lever,'cameraLever');updateMode(s['mcu-mode-adc']);const access=parse(s['zf-access-led-state']),charge=parse(s['zf-charge-lamp-state']??s['zf-charge-led-state']);const activeColor=v=>{const c=String(v?.color||'').toLowerCase();return c.includes('amber')||c.includes('orange')?' amber':c.includes('red')?' red':''};$('access-dot-rear').className='dot'+(access?.on?' on':'')+(access?.on?activeColor(access):'');$('charge-dot-rear').className='dot'+(charge?.state==='charging'?' on amber':'')+(charge?.state==='charging'?activeColor(charge):'');$('access-state-rear').textContent=access?.on?'亮':access?.color||'（尚未实现）';$('charge-state-rear').textContent=charge?.state==='charging'?'充电 · 橙灯':charge?.state==='idle'?'空闲 · 灯灭':'（尚未实现）';const rows=[['会话',sessionStatus(p)],['后屏',panel.lcd],['EVF',panel.evf],['镜头',parse(s['zf-lens-state'])],['接近传感器',near?'接近':'远离'],['顶部状态屏',s['zf-toplcd-text']||top.text],['曝光模式',mode],['模式杆',lever],['前后拨盘',s['mcu-dial']],['复古拨盘输入',s['mcu-rotary']],['光圈显示',s['zf-aperture-display']],['复古拨盘状态',s['zf-retro-dial-profile']],['SD 卡接口',parse(s['zf-sd-capability'])],['microSD 接口',parse(s['zf-microsd-capability'])]];renderStatusRows(rows);$('raw-json').textContent=JSON.stringify(s,null,2)};
+  const render=p=>{const s=p.state||{},panel=parse(s['zf-panel-state'])||{},top=parse(s['zf-toplcd-state'])||{},mode=modeNames[String(s['mcu-mode-adc'])]||'M',near=s['eye-near']===true,lever=s['mcu-mode-lever']==='pos1'?'video':s['mcu-mode-lever']==='pos2'?'monochrome':'photo';lastPayload=p;renderLens(p);renderLifecycle(p);const frame=p.frame||{};renderImage('lcd',frame.lcd);renderImage('evf',frame.evf);$('evf-state').textContent=panel.evf?.blank?'信号等待':panel.evf?.frames?`帧 ${panel.evf.frames}`:'信号等待';setActive('[data-eye-near]',String(near),'eyeNear');$('eye-label').textContent=near?'接近':'远离';setActive('[data-camera-lever]',lever,'cameraLever');updateMode(s['mcu-mode-adc']);const access=parse(s['zf-access-led-state']),charge=parse(s['zf-charge-lamp-state']??s['zf-charge-led-state']);const activeColor=v=>{const c=String(v?.color||'').toLowerCase();return c.includes('amber')||c.includes('orange')?' amber':c.includes('red')?' red':''};$('access-dot-rear').className='dot'+(access?.on?' on':'')+(access?.on?activeColor(access):'');$('charge-dot-rear').className='dot'+(charge?.state==='charging'?' on amber':'')+(charge?.state==='charging'?activeColor(charge):'');$('access-state-rear').textContent=access?.on?'亮':access?.color||'（尚未实现）';$('charge-state-rear').textContent=charge?.state==='charging'?'充电 · 橙灯':charge?.state==='idle'?'空闲 · 灯灭':'（尚未实现）';const rows=[['会话',sessionStatus(p)],['后屏',panel.lcd],['EVF',panel.evf],['镜头',parse(s['zf-lens-state'])],['接近传感器',near?'接近':'远离'],['顶部状态屏',s['zf-toplcd-text']||top.text],['曝光模式',mode],['模式杆',lever],['前后拨盘',s['mcu-dial']],['复古拨盘输入',s['mcu-rotary']],['光圈显示',s['zf-aperture-display']],['复古拨盘状态',s['zf-retro-dial-profile']],['SD 卡接口',parse(s['zf-sd-capability'])],['microSD 接口',parse(s['zf-microsd-capability'])]];renderStatusRows(rows);const rawText=JSON.stringify(s,null,2),rawEl=$('raw-json');if(rawEl.textContent!==rawText)rawEl.textContent=rawText};
   const renderTopSegments=top=>{
     const el=$('toplcd');if(!el)return;
     if(!el.children.length)el.innerHTML='<span class="seg-digit" data-seg-digit="0"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="dot"></i></span><span class="seg-digit" data-seg-digit="1"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>';
     const masks=Array.isArray(top?.digits)?top.digits:[0,0];
     q('[data-seg-digit]',el).forEach((digit,index)=>{const mask=Number(masks[index]||0);q('i:not(.dot)',digit).forEach((seg,i)=>seg.classList.toggle('on',!!(mask&(1<<i))));digit.querySelector('.dot')?.classList.toggle('on',top?.decimal===true)});
   };
-  let refreshing=false,refreshAgain=false;
+  let refreshing=false,refreshAgain=false,logLoading=false;
+  const refreshLog=async()=>{
+    if(logLoading)return;logLoading=true;
+    try{const log=await fetch('/api/log',{cache:'no-store'});if(log.ok)$('session-log').textContent=await log.text()}
+    catch(_){}
+    finally{logLoading=false}
+  };
   const refresh=async()=>{
     if(refreshing){refreshAgain=true;return}refreshing=true;
-    try{const response=await fetch('/api/state',{cache:'no-store'});if(!response.ok)throw Error('状态读取失败 '+response.status);const payload=await response.json();render(payload);renderTopSegments(parse(payload.state?.['zf-toplcd-state'])||{});const log=await fetch('/api/log',{cache:'no-store'});if(log.ok)$('session-log').textContent=await log.text()}
+    try{const response=await fetch('/api/state',{cache:'no-store'});if(!response.ok)throw Error('状态读取失败 '+response.status);const payload=await response.json();render(payload);renderTopSegments(parse(payload.state?.['zf-toplcd-state'])||{})}
     catch(error){$('meta').textContent='连接异常';$('meta').title=String(error);$('meta').classList.add('error')}
     finally{refreshing=false;if(refreshAgain){refreshAgain=false;refresh()}}
   };
   const changeLifecycle=async action=>{
     if(pendingLifecycle)return;pendingLifecycle=action==='start'?'启动中':'停止中';operationError='';renderLifecycle(lastPayload);
-    try{const result=await api('/api/'+action);lastPayload={...lastPayload,status:result.status,state:{},lcd:null,evf:null};render(lastPayload)}catch(error){operationError=String(error);showError(error)}
+    try{const result=await api('/api/'+action);lastPayload={...lastPayload,status:result.status,state:{},frame:{lcd:{v:0,blank:true},evf:{v:0,blank:true}}};render(lastPayload)}catch(error){operationError=String(error);showError(error)}
     finally{pendingLifecycle=null;renderLifecycle(lastPayload);await refresh()}
   };
   const sendKey=key=>api('/api/input',{key}).catch(showError);let holdTimer=null,repeatTimer=null;const stopHold=()=>{clearTimeout(holdTimer);clearInterval(repeatTimer);holdTimer=repeatTimer=null};q('[data-key]').forEach(b=>{if(b.id==='fn')return;b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture?.(e.pointerId);sendKey(b.dataset.key);holdTimer=setTimeout(()=>repeatTimer=setInterval(()=>sendKey(b.dataset.key),180),420)};b.onpointerup=b.onpointercancel=b.onpointerleave=stopHold});
@@ -151,7 +157,7 @@
       if(j.restarted){setTimeout(refresh,1500)}else{refresh()}}
     catch(e){status.textContent='恢复失败：'+e.message}};
   $('test-image-button').onclick=async()=>{const f=$('test-image-file').files[0];if(!f){$('test-image-status').textContent='请选择图片';return}const form=new FormData();form.append('file',f,f.name);form.append('target','test');try{const r=await fetch('/api/test-input-upload',{method:'POST',body:form}),j=await r.json();if(!r.ok)throw Error(j.error||r.status);$('test-image-status').textContent=`已使用：${j.name}（Bayer ${j.width} × ${j.height} · 24MP，${j.bytes} B）`}catch(e){$('test-image-status').textContent='载入失败：'+e.message}};
-  setRetro(2,0);setRetro(0,0);setRetro(5,9);updateMode('0');refresh();setInterval(refresh,333);
+  setRetro(2,0);setRetro(0,0);setRetro(5,9);updateMode('0');refresh();refreshLog();setInterval(refresh,33);setInterval(refreshLog,1000);
 })();
 </script>
 </body>

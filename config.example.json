@@ -7,5 +7,6 @@
     "li": "/path/to/inputs/li",
     "mcu": "/path/to/inputs/ex"
   },
-  "state_dir": "/path/to/state"
+  "state_dir": "/path/to/state",
+  "firmware_check": "strict"
 }

@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "system/address-spaces.h"
+#include "system/memory.h"
 /* Native-derived A2 RAM -> B4/F4; functional nearest NV16, no physical ISP.
  * Completed capture NV16 or movie small/mid NV12 supplies a finite request. */
 /* Only completed small/mid movie NV12/NV16 outputs have this provenance.

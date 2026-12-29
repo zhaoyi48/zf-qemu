@@ -13,6 +13,8 @@
 #include <zlib.h>
 #include "nikon-expeed-motion.h"
 #include "nikon-expeed-correction.h"
+#include "system/address-spaces.h"
+#include "system/memory.h"
 typedef struct WlDspBootChannel {
     QEMUTimer *timer, *tx_timer;
     QEMUTimer *init_timer;

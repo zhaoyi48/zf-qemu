@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "system/address-spaces.h"
+#include "system/memory.h"
 /* Functional capture stream: actual owned NV16 RAM -> configured outputs.
  * Internal 16-bit packing and Nikon filter/ISP algorithms are not emulated.
  * The semantic stream retains NV16; fixed-point phases/scales use a declared

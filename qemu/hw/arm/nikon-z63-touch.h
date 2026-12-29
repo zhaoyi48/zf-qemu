@@ -287,7 +287,7 @@ bad:
 static Z63Touch *z63_touch_input_owner;
 
 static void z63_touch_input_event(DeviceState *dev, QemuConsole *src,
-                                  InputEvent *evt)
+                                  QemuInputEvent *evt)
 {
     Z63Touch *t = z63_touch_input_owner;
     InputMultiTouchEvent *mtt;
@@ -295,7 +295,7 @@ static void z63_touch_input_event(DeviceState *dev, QemuConsole *src,
     if (!t || evt->type != INPUT_EVENT_KIND_MTT) {
         return;
     }
-    mtt = evt->u.mtt.data;
+    mtt = &evt->mtt;
     if (mtt->slot < 0 || mtt->slot >= Z63_TOUCH_FINGERS) {
         return;
     }

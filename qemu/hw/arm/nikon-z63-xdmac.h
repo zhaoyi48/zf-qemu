@@ -107,6 +107,9 @@
  * will be wrong and nothing here would notice.
  */
 
+#include "system/address-spaces.h"
+#include "system/memory.h"
+
 #ifndef HW_ARM_NIKON_Z63_XDMAC_H
 #define HW_ARM_NIKON_Z63_XDMAC_H
 
@@ -313,9 +316,9 @@ static void z63_xdmac_run(Z63XdmacCtrl *c, unsigned chan)
                 buf[i] = pat[i % unit];     /* a short tail is truncated */
             }
         } else {
-            cpu_physical_memory_read(src, buf, len);
+            address_space_read(&address_space_memory, src, MEMTXATTRS_UNSPECIFIED, buf, len);
         }
-        cpu_physical_memory_write(dst, buf, len);
+        address_space_write(&address_space_memory, dst, MEMTXATTRS_UNSPECIFIED, buf, len);
     }
     r[Z63_XDMAC_R_LEN / 4] = 0;           /* the handler reads the remainder */
     r[Z63_XDMAC_R_STATUS / 4] |= 1;

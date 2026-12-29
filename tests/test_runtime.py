@@ -113,6 +113,51 @@ class RuntimeTests(unittest.TestCase):
             with config.idle_guard():
                 pass
 
+    def test_relaxed_firmware_check_reports_instead_of_stopping(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'sample'
+            path.write_bytes(b'abc')
+            # Same length, different bytes: the fingerprint cannot match.
+            expected = {'bytes': 3, 'sha256': hashlib.sha256(b'xyz').hexdigest()}
+            with patch.dict(runtime.EXPECTED, synthetic=expected):
+                with self.assertRaisesRegex(ValueError, 'SHA256 mismatch'):
+                    runtime.check_input('synthetic', path)
+                relaxed = runtime.check_input('synthetic', path, 'warn')
+                self.assertEqual(relaxed['sha256'], hashlib.sha256(b'abc').hexdigest())
+                self.assertEqual(relaxed['expected_sha256'], expected['sha256'])
+                self.assertIn('differs', relaxed['validation'])
+
+    def test_relaxed_firmware_check_still_requires_the_expected_length(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'sample'
+            path.write_bytes(b'ab')
+            expected = {'bytes': 3, 'sha256': hashlib.sha256(b'abc').hexdigest()}
+            with patch.dict(runtime.EXPECTED, synthetic=expected):
+                with self.assertRaisesRegex(ValueError, 'expected 3 bytes'):
+                    runtime.check_input('synthetic', path, 'warn')
+
+    def test_configuration_reads_the_firmware_check_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / 'settings.json'
+            path.write_text(json.dumps({'qemu': 'build/qemu-system-aarch64',
+                                        'inputs': {key: 'inputs/' + key for key in runtime.REQUIRED}}))
+            self.assertEqual(runtime.Configuration.load(path).firmware_check, 'strict')
+            data = json.loads(path.read_text())
+            data['firmware_check'] = 'warn'
+            path.write_text(json.dumps(data))
+            self.assertEqual(runtime.Configuration.load(path).firmware_check, 'warn')
+            data['firmware_check'] = 'ignore'
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, 'firmware_check'):
+                runtime.Configuration.load(path)
+
+    def test_default_state_dir_keeps_socket_paths_short(self):
+        state = runtime.default_state_dir()
+        run = state / 'runs' / '20260101-000000-abcdef'
+        self.assertLess(len(str(run / 'qmp.sock').encode()), 104)
+        self.assertEqual(str(state), str(runtime.absolute(state)))
+
 
 if __name__ == '__main__':
     unittest.main()

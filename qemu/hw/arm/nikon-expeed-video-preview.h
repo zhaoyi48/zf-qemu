@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "system/address-spaces.h"
+#include "system/memory.h"
 /* Finite A1 byte8/packed10 NV12 RAM -> B3/B4/B5 preview outputs.
  * Functional nearest sampling/10-to-8 conversion, NOT Nikon ISP algorithms.
  * Native578 submits this independent RAM job during movie stop. No header,

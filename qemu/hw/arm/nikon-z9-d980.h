@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "system/address-spaces.h"
+#include "system/memory.h"
 /* Functional external Bayer writer for the observed D980 mode2 profile.
  * Packed12 little-endian pairs and CFA-cell resampling are explicit lab
  * assumptions. Native format2/stride values alone do not prove the physical

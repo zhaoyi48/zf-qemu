@@ -7,6 +7,8 @@
  * firmware PC, task flag, version or display address selects this behavior.
  */
 #include <zlib.h>
+#include "system/address-spaces.h"
+#include "system/memory.h"
 
 #define WL_MAIN_HEADER 64
 #define WL_MAIN_SURFACES 32

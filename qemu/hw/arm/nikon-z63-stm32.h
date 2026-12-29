@@ -52,14 +52,16 @@
 
 #include "hw/arm/armv7m.h"
 #include "hw/cpu/cluster.h"
-#include "hw/qdev-clock.h"
+#include "hw/core/qdev-clock.h"
 #include "migration/vmstate.h"
 #include "hw/timer/stm32f2xx_timer.h"
-#include "hw/or-irq.h"
+#include "hw/core/or-irq.h"
 #include "hw/misc/stm32f4xx_exti.h"
 #include "hw/char/stm32f2xx_usart.h"
 #include "chardev/char.h"
 #include "system/rtc.h"
+#include "system/address-spaces.h"
+#include "system/memory.h"
 
 #define Z63_STM32_FLASH_BASE    0x08000000ULL
 #define Z63_STM32_FLASH_SIZE    (2 * MiB)
@@ -2933,8 +2935,10 @@ static void z63_stm32_init(Z63Stm32 *m, Object *owner, const char *image,
                           "z63-mcu-trap", 0x100000000ULL);
     memory_region_add_subregion_overlap(&m->mem, 0, &m->trap, -1000);
 
-    /* The owner is a machine, not a device: register the RAM globally. */
-    memory_region_init_rom_device_nomigrate(&m->flash, owner,
+    /* The owner is a machine, not a device: a NULL owner registers the RAM
+     * globally (memory_region_init_rom_device() replaced the removed
+     * _nomigrate variant and asserts on non-device owners). */
+    memory_region_init_rom_device(&m->flash, NULL,
                                             &z63_stm32_flash_ops, m,
                                             "z63-mcu-flash",
                                             Z63_STM32_FLASH_SIZE, &err);
@@ -2942,7 +2946,6 @@ static void z63_stm32_init(Z63Stm32 *m, Object *owner, const char *image,
         error_propagate(errp, err);
         return;
     }
-    vmstate_register_ram_global(&m->flash);
     memory_region_add_subregion(&m->mem, Z63_STM32_FLASH_BASE, &m->flash);
     memory_region_init_alias(&m->flash_alias, owner, "z63-mcu-flash-alias",
                              &m->flash, 0, Z63_STM32_FLASH_SIZE);

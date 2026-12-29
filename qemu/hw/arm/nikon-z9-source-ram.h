@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "system/address-spaces.h"
+#include "system/memory.h"
 /* Explicit functional D8 -> packed Y/UV RAM -> source1 RGB RAM route.
  * The packed12 layouts and BT.601 transform below are simulator contracts,
  * not measured Nikon formats/ISP arithmetic. Native configuration identifies

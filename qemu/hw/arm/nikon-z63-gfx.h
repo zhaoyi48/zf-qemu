@@ -122,6 +122,8 @@
 
 #include <math.h>
 #include "qemu/bitops.h"
+#include "system/address-spaces.h"
+#include "system/memory.h"
 
 #define Z63_GFX_BASE         0x15540000ULL
 #define Z63_GFX_SIZE         0x10000
@@ -608,8 +610,8 @@ static const char *z63_gfx_render_yuva(Z63Gfx *g, const Z63GfxImage *in,
     }
     colors = g_malloc(color_end);
     alphas = g_malloc(alpha_end);
-    cpu_physical_memory_read(color, colors, color_end);
-    cpu_physical_memory_read(alpha, alphas, alpha_end);
+    address_space_read(&address_space_memory, color, MEMTXATTRS_UNSPECIFIED, colors, color_end);
+    address_space_read(&address_space_memory, alpha, MEMTXATTRS_UNSPECIFIED, alphas, alpha_end);
     for (unsigned y = y0; y <= y1; y++) {
         Z63GfxSpan *sp = &spans[y - y0];
 
@@ -669,10 +671,9 @@ static const char *z63_gfx_render_yuva(Z63Gfx *g, const Z63GfxImage *in,
             unsigned first = sp->begin & ~1u, last = (sp->end + 1) & ~1u;
             uint64_t o = (uint64_t)sp->row * stride + first * cbpp;
 
-            cpu_physical_memory_write(color + o, colors + o,
-                                      (last - first) * cbpp);
+            address_space_write(&address_space_memory, color + o, MEMTXATTRS_UNSPECIFIED, colors + o, (last - first) * cbpp);
             o = (uint64_t)sp->row * pitch + (planar ? first : sp->begin);
-            cpu_physical_memory_write(alpha + o, alphas + o, planar ?
+            address_space_write(&address_space_memory, alpha + o, MEMTXATTRS_UNSPECIFIED, alphas + o, planar ?
                                       last - first : sp->end - sp->begin);
         }
     }
@@ -841,7 +842,7 @@ static const char *z63_gfx_render_image(Z63Gfx *g)
     }
 #undef NEED
     source = g_malloc(sbytes);
-    cpu_physical_memory_read(src, source, sbytes);
+    address_space_read(&address_space_memory, src, MEMTXATTRS_UNSPECIFIED, source, sbytes);
     in = (Z63GfxImage) {
         .bytes = source + soff, .width = width, .height = height,
         .stride = sstride, .a8 = a8, .stencil = stencil,
@@ -857,7 +858,7 @@ static const char *z63_gfx_render_image(Z63Gfx *g)
     } else {
         g_autofree uint8_t *target = g_malloc(tbytes);
 
-        cpu_physical_memory_read(dst, target, tbytes);
+        address_space_read(&address_space_memory, dst, MEMTXATTRS_UNSPECIFIED, target, tbytes);
         for (unsigned y = y0; y <= y1; y++) {
             for (unsigned x = x0; x <= x1; x++) {
                 double sx, sy;
@@ -873,7 +874,7 @@ static const char *z63_gfx_render_image(Z63Gfx *g)
                 pixels++;
             }
         }
-        cpu_physical_memory_write(dst, target, tbytes);
+        address_space_write(&address_space_memory, dst, MEMTXATTRS_UNSPECIFIED, target, tbytes);
     }
     g->image_pending = false;
     g->image_jobs++;
@@ -1220,7 +1221,7 @@ static const char *z63_gfx_path_queue(Z63Gfx *g, hwaddr command)
     g_autofree Z63GfxContour *contours = NULL;
     Z63GfxEdge *edges = g->path_edges;
 
-    cpu_physical_memory_read(command, header, sizeof(header));
+    address_space_read(&address_space_memory, command, MEMTXATTRS_UNSPECIFIED, header, sizeof(header));
     first = ldl_le_p(header);
     n = first & 0xffffff;
     sbus = ldl_le_p(header + 4);
@@ -1265,8 +1266,8 @@ static const char *z63_gfx_path_queue(Z63Gfx *g, hwaddr command)
     coords = g_malloc(bytes);
     center = g_new(Z63GfxEdge, Z63_GFX_PATH_EDGES);
     contours = g_new0(Z63GfxContour, n);
-    cpu_physical_memory_read(seg_phys, segments, n);
-    cpu_physical_memory_read(coords_phys, coords, bytes);
+    address_space_read(&address_space_memory, seg_phys, MEMTXATTRS_UNSPECIFIED, segments, n);
+    address_space_read(&address_space_memory, coords_phys, MEMTXATTRS_UNSPECIFIED, coords, bytes);
     scale = sqrt(m[0] * m[0] + m[1] * m[1] + m[3] * m[3] + m[4] * m[4]);
     tol = 1.0 / (256 * MAX(1, scale));
     for (unsigned i = 0; i < n; i++) {
@@ -1472,8 +1473,8 @@ static const char *z63_gfx_zero_path_yuva(Z63Gfx *g, const uint8_t *mask,
     }
     colors = g_malloc(ce);
     alphas = g_malloc(ae);
-    cpu_physical_memory_read(color, colors, ce);
-    cpu_physical_memory_read(alpha, alphas, ae);
+    address_space_read(&address_space_memory, color, MEMTXATTRS_UNSPECIFIED, colors, ce);
+    address_space_read(&address_space_memory, alpha, MEMTXATTRS_UNSPECIFIED, alphas, ae);
     for (unsigned y = 0; y < height; y++) {
         unsigned first = pitch, last = 0;
 
@@ -1514,9 +1515,8 @@ static const char *z63_gfx_zero_path_yuva(Z63Gfx *g, const uint8_t *mask,
         if (last) {
             uint64_t off = (uint64_t)y * pitch + first;
 
-            cpu_physical_memory_write(color + off * cbpp, colors + off * cbpp,
-                                      (last - first) * cbpp);
-            cpu_physical_memory_write(alpha + off, alphas + off, last - first);
+            address_space_write(&address_space_memory, color + off * cbpp, MEMTXATTRS_UNSPECIFIED, colors + off * cbpp, (last - first) * cbpp);
+            address_space_write(&address_space_memory, alpha + off, MEMTXATTRS_UNSPECIFIED, alphas + off, last - first);
         }
     }
     return NULL;
@@ -1609,7 +1609,7 @@ static const char *z63_gfx_render_path(Z63Gfx *g)
     starts = g_new(Z63GfxActive, MAX(g->path_edge_count, 1));
     active = g_new(Z63GfxActive, MAX(g->path_edge_count, 1));
     if (window_bytes) {
-        cpu_physical_memory_read(target + window_offset, buffer, window_bytes);
+        address_space_read(&address_space_memory, target + window_offset, MEMTXATTRS_UNSPECIFIED, buffer, window_bytes);
     }
     for (unsigned i = 0; i < g->path_edge_count; i++) {
         const Z63GfxEdge *e = &g->path_edges[i];
@@ -1718,7 +1718,7 @@ static const char *z63_gfx_render_path(Z63Gfx *g)
             return why;
         }
     } else if (window_bytes) {
-        cpu_physical_memory_write(target + window_offset, buffer, window_bytes);
+        address_space_write(&address_space_memory, target + window_offset, MEMTXATTRS_UNSPECIFIED, buffer, window_bytes);
     }
     g->path_pending = false;
     g->path_jobs++;
@@ -1791,8 +1791,7 @@ static const char *z63_gfx_clear_packet(Z63Gfx *g, unsigned reg)
             }
         }
         for (unsigned y = 0; y < height; y++) {
-            cpu_physical_memory_write(target + (uint64_t)y * stride, row,
-                                      width * bpp);
+            address_space_write(&address_space_memory, target + (uint64_t)y * stride, MEMTXATTRS_UNSPECIFIED, row, width * bpp);
         }
         g->clear_jobs++;
         g->clear_phase = 3;
@@ -2313,7 +2312,7 @@ static const char *z63_gfx_path_descriptor(Z63Gfx *g, const uint32_t desc[2])
         uint8_t raw[96];
         g_autofree char *fp = NULL;
 
-        cpu_physical_memory_read(command, raw, sizeof(raw));
+        address_space_read(&address_space_memory, command, MEMTXATTRS_UNSPECIFIED, raw, sizeof(raw));
         fp = g_compute_checksum_for_data(G_CHECKSUM_SHA256, raw, sizeof(raw));
         for (unsigned i = 0; i < ARRAY_SIZE(programs); i++) {
             if (!strcmp(fp, programs[i].sha256)) {
@@ -2349,7 +2348,7 @@ static bool z63_gfx_ring(Z63Gfx *g, uint32_t count, hwaddr off)
                        "cannot reach (base, size, enable or NoC window)");
         return false;
     }
-    cpu_physical_memory_read(ring + g->ring_head * 8, desc, sizeof(desc));
+    address_space_read(&address_space_memory, ring + g->ring_head * 8, MEMTXATTRS_UNSPECIFIED, desc, sizeof(desc));
     desc[0] = le32_to_cpu(desc[0]);
     desc[1] = le32_to_cpu(desc[1]);
     if (desc[0] == 0xe0000000 || desc[0] == 0xc0000000) {
@@ -2380,7 +2379,7 @@ static bool z63_gfx_ring(Z63Gfx *g, uint32_t count, hwaddr off)
     for (uint32_t i = 0; i <= desc[0]; i++) {
         uint32_t w;
 
-        cpu_physical_memory_read(list + i * 4, &w, 4);
+        address_space_read(&address_space_memory, list + i * 4, MEMTXATTRS_UNSPECIFIED, &w, 4);
         if (!z63_gfx_push_a(g, le32_to_cpu(w), 0)) {
             return false;
         }

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import uuid
 
 from .media import create_card
@@ -18,6 +19,12 @@ PACKAGE = Path(__file__).resolve().parent
 EXPECTED = json.loads((PACKAGE / 'inputs.json').read_text())
 LOCAL_IMAGES = frozenset({'snor_user', 'nand'})
 REQUIRED = ('eg', 'loader', 'snor_user', 'li', 'mcu')
+# The launcher reaches QEMU over Unix sockets and a file lock, so it needs a
+# POSIX host. Windows runs it inside WSL.
+SUPPORTED_PLATFORMS = ('linux', 'darwin')
+# "strict" stops on any fingerprint mismatch. "warn" keeps the length check
+# but reports a differing SHA256 instead of refusing to start.
+FIRMWARE_CHECKS = ('strict', 'warn')
 PROFILE = (
     'lens=on',
     'zf-lens-settings=50:100',
@@ -27,7 +34,29 @@ PROFILE = (
     'zf-isp1a3-config=on', 'zf-isp199-config=on', 'zf-sensorif-source-stop=on',
     'zf-stream154c-empty=on', 'zf-isp192-config=on', 'zf-isp-small-config=on',
     'zf-statistics=on', 'zf-still=on',
+    # No NAND image is supplied, so the RTOS's erased-NAND load overwrites
+    # the pre-staged Linux window before the MASTER hand-off; reload it there.
+    'li-restage=on',
 )
+
+
+def absolute(path):
+    """Normalise a path without resolving symlinks.
+
+    macOS keeps /var as a link to /private/var. Resolving it would add eight
+    characters to every path, which is enough to push a run directory's Unix
+    socket paths past the 104-byte limit the kernel accepts.
+    """
+    return Path(os.path.normpath(os.path.abspath(str(path))))
+
+
+def default_state_dir():
+    """Where runs and cards live when the configuration does not say."""
+    if sys.platform == 'darwin':
+        # Short on purpose: the run directory holds two Unix sockets.
+        return Path.home() / 'Library' / 'Caches' / 'zf-qemu'
+    state = os.environ.get('XDG_STATE_HOME')
+    return (Path(state) if state else Path.home() / '.local' / 'state') / 'zf-qemu'
 
 
 def identity(path):
@@ -39,7 +68,7 @@ def identity(path):
     return {'path': str(path), 'bytes': path.stat().st_size, 'sha256': digest.hexdigest()}
 
 
-def check_input(name, path):
+def check_input(name, path, firmware_check='strict'):
     path = Path(path)
     if not path.is_file():
         raise ValueError(f'Missing {name} input: {path}')
@@ -52,8 +81,14 @@ def check_input(name, path):
     if path.stat().st_size != expected['bytes']:
         raise ValueError(f'{name}: expected {expected["bytes"]} bytes, got {path.stat().st_size}')
     actual = identity(path)
-    if actual['sha256'] != expected['sha256']:
+    if actual['sha256'] == expected['sha256']:
+        return actual
+    if firmware_check != 'warn':
         raise ValueError(f'{name}: SHA256 mismatch; expected {expected["sha256"]}, got {actual["sha256"]}')
+    # The caller asked for a report instead of a stop: the length matches,
+    # but this is not the pinned firmware build.
+    actual['expected_sha256'] = expected['sha256']
+    actual['validation'] = 'length matched, SHA256 differs from the pinned fingerprint'
     return actual
 
 
@@ -64,25 +99,31 @@ class Configuration:
     qemu_img: Path
     state_dir: Path
     media_sources: dict[str, Path]
+    firmware_check: str = 'strict'
 
     @classmethod
     def load(cls, path, qemu=None):
-        path = Path(path).expanduser().resolve()
+        path = absolute(Path(path).expanduser())
         data = json.loads(path.read_text(encoding='utf-8'))
         def resolve(value):
             result = Path(value).expanduser()
-            return (result if result.is_absolute() else path.parent / result).resolve()
+            if not result.is_absolute():
+                result = path.parent / result
+            return absolute(result)
         missing = set(REQUIRED) - set(data.get('inputs', {}))
         unknown = set(data.get('inputs', {})) - (set(EXPECTED) | LOCAL_IMAGES)
         if missing or unknown:
             raise ValueError(f'Input names: missing={sorted(missing)}, unknown={sorted(unknown)}')
         binary = resolve(qemu or data['qemu'])
         state = data.get('state_dir')
-        default_state = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'zf-qemu'
+        check = data.get('firmware_check', 'strict')
+        if check not in FIRMWARE_CHECKS:
+            raise ValueError(f'firmware_check must be one of {FIRMWARE_CHECKS}')
         config = cls({name: resolve(value) for name, value in data['inputs'].items()},
                      binary, resolve(data['qemu_img']) if data.get('qemu_img') else binary.with_name('qemu-img'),
-                     resolve(state) if state else default_state,
-                     {name: resolve(value) for name, value in data.get('media', {}).items()})
+                     resolve(state) if state else default_state_dir(),
+                     {name: resolve(value) for name, value in data.get('media', {}).items()},
+                     check)
         if set(config.media_sources) - {'sd', 'microsd'}:
             raise ValueError('media supports sd and microsd only')
         return config
@@ -92,12 +133,19 @@ class Configuration:
         return self.state_dir / 'media'
 
     def validate(self):
-        if os.name != 'posix':
-            raise ValueError('Run the launcher with Linux Python (use WSL on Windows).')
+        if sys.platform not in SUPPORTED_PLATFORMS:
+            raise ValueError('Run the launcher with Linux or macOS Python (use WSL on Windows).')
         for executable in (self.qemu, self.qemu_img):
             if not executable.is_file() or not os.access(executable, os.X_OK):
                 raise ValueError(f'Executable not found: {executable}; build QEMU first')
-        return {name: check_input(name, path) for name, path in self.inputs.items()}
+        identities = {name: check_input(name, path, self.firmware_check)
+                      for name, path in self.inputs.items()}
+        for name, info in identities.items():
+            if 'expected_sha256' in info:
+                print(f'WARNING: {name} does not match the pinned firmware fingerprint; '
+                      f'continuing because firmware_check=warn (sha256 {info["sha256"]})',
+                      file=sys.stderr)
+        return identities
 
     def ensure_media(self):
         self.media_dir.mkdir(parents=True, exist_ok=True)
@@ -117,7 +165,8 @@ class Configuration:
         stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:6]
         run = self.state_dir / 'runs' / stamp
         if len(str(run / 'qmp.sock').encode()) >= 104:
-            raise ValueError('state_dir is too long for Unix sockets; choose a shorter Linux path')
+            raise ValueError('state_dir is too long for Unix sockets; choose a shorter path '
+                             '(the 104-byte limit is the same on Linux and macOS)')
         run.mkdir(parents=True, exist_ok=False)
         return run
 
@@ -148,7 +197,7 @@ class Configuration:
                 raise ValueError('Input and state paths cannot contain commas or newlines')
         machine = ['nikon-zf', 'loader=' + str(self.inputs['loader']),
                    'snor-user=' + str(self.inputs['snor_user']), 'image-in-dram=off',
-                   'li-image=' + str(self.inputs['li']), 'li-wait-ipc=off',
+                   'li-image=' + str(self.inputs['li']),
                    'mcu-image=' + str(self.inputs['mcu']), 'battery-standin=on']
         if cpu3 == '1':
             # The body asks for CPU3 as a fourth RTOS core.  Handing it to
@@ -187,6 +236,7 @@ class Configuration:
                    '-gdb', f'unix:{run}/gdb.sock,server=on,wait=off', *drives]
         manifest = {'inputs': identities, 'command': command,
                     'profile': 'functional Zf display/capture; synthetic battery, lens and sensor',
+                    'firmware_check': self.firmware_check,
                     'camera_operations': 0}
         (run / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         return command

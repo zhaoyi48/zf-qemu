@@ -7,6 +7,8 @@
  */
 #include <zlib.h>
 #include "nikon-he-runtime.h"
+#include "system/address-spaces.h"
+#include "system/memory.h"
 
 /* These are provenance records for actual RAM, not hardware FIFO entries.
  * CPU-owned R3D packets can outlive both receiver banks. Growing metadata

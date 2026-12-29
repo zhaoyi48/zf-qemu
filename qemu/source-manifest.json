@@ -1,16 +1,19 @@
 {
   "upstream": "https://github.com/qemu/qemu.git",
-  "version": "10.2.4",
-  "revision": "3e0bcba1ca7d6607ca49a988d165f052a3a53323",
+  "version": "11.2.0",
+  "revision": "88504569ca0b866453260fbc01f7990bbbf40b47",
   "files": {
     "configs/devices/aarch64-softmmu/default.mak": {
-      "upstream_sha256": "16c4a9e12081911634685f48eb23a65844c3398e55968ed6d4ec9bd1cb030461"
+      "upstream_sha256": "16c4a9e12081911634685f48eb23a65844c3398e55968ed6d4ec9bd1cb030461",
+      "legacy_sha256": "bb98876f9258cc560ec0f0223cf4e65e8b3955f9ffa2fbcee42f8158ceeb2e65"
     },
     "hw/arm/Kconfig": {
-      "upstream_sha256": "6d6f2c4fdd8501334c852c12bd2206e6ebe7d03b4c6e2371799cbf252da404cc"
+      "upstream_sha256": "d0a9bb3b507b1594f8834ceacc4cad0533bd0daebbdde37eb65b790d3c674413",
+      "legacy_sha256": "9257e2b4cdba10d900214ac25ddd68a945edb2c0ab07b556914ca4c7b50a2ea4"
     },
     "hw/arm/meson.build": {
-      "upstream_sha256": "5b196b2689158cf9b3921c0f9c4189a6162031b9e72340464a4a044d697fd41d"
+      "upstream_sha256": "1a5b29e798e087eebb4f40bd3325da89e9cf0003edaeea5081059f00adf8f356",
+      "legacy_sha256": "606d9431b8186f1ecfdbc6a72f0c1ca1a2dc63cebff8daa8baa4078e6daa34ce"
     },
     "hw/arm/nikon-expeed-capture-pool.h": {
       "upstream_sha256": null
@@ -322,43 +325,61 @@
       "upstream_sha256": null
     },
     "hw/intc/arm_gicv3_redist.c": {
-      "upstream_sha256": "d8b291374bc16c87ac09a6485aa470a039d688c2cdd9101d62e4b77c1b344731"
+      "upstream_sha256": "d8b291374bc16c87ac09a6485aa470a039d688c2cdd9101d62e4b77c1b344731",
+      "legacy_sha256": "9a4f04eb109371c94a17babf4bca3b34e95862ce09578a1a368c7231436958e8"
     },
     "hw/misc/stm32f4xx_exti.c": {
-      "upstream_sha256": "d0ac074ba3531954dfee8b8727230394e5b1f11abf677eed25569524c5749c1f"
+      "upstream_sha256": "d759f72edec32ba2878e3d47de670ebf64e717955858ab516468ff0be2d05b3c",
+      "legacy_sha256": "114e420f8e10a1d9e1821be396529d65035793a6e73ae07ae74433eeee542da2"
     },
     "hw/pci-host/designware.c": {
-      "upstream_sha256": "4d5193d4352a728b9f47ad094c5299e0911bace8e1b4c6da1190aa1eccf0b0cd"
+      "upstream_sha256": "4b4351246882a1f4bc0e70519196a9c7298e0579a3a9ec4f99133eea52f6d661",
+      "legacy_sha256": "2516addffdd2b028e9b168b1f8492123e18498a1702330f842f1bda2691fe7fe"
     },
     "hw/sd/sd.c": {
-      "upstream_sha256": "237c29a36cb2fee6ae57aab700c4c4772a4b6c9455268ade83a1ec2be0ccbbc7"
+      "upstream_sha256": "19e79e0caf07adce404f24256017bcd8f5f6879861c448d13c086696b1ee9a49",
+      "legacy_sha256": "3acfa7511ffe1334af6f026cc1db11e154e88a8ef0f789645a1afe42e1acb9f9"
     },
     "hw/sd/sdhci-pci.c": {
-      "upstream_sha256": "d80b778c11ff3ce03e4f2b80ac7c33fa0883292dce632162d9afd0fa2d701f77"
+      "upstream_sha256": "d0cdfabc42f2da380c2d94322112acabefdb30a5b0418a03b4364ff5eb148380",
+      "legacy_sha256": "f8e99ddfae3a678be45ae9d69c6d918cd99ccfff5919abfd33de5ac9e6550881"
     },
     "hw/timer/stm32f2xx_timer.c": {
-      "upstream_sha256": "622413aa81ea76a0c1ae99edcdb7993b5c7c962fefc6ab761d83823d71077cb6"
+      "upstream_sha256": "1a68fcef84bf64ef529f55e22771b1352e55945ff433f2f117bc77081951006b",
+      "legacy_sha256": "28a5ea5076e6cc63c4e55faee8115edd2361338e33863e97c4d03bdb351aa9af"
     },
     "include/hw/pci-host/designware.h": {
-      "upstream_sha256": "2b9fa3e96d0d54d1b2db3915d33684c61ff28cd15f86a6f452e5a30817e149e9"
+      "upstream_sha256": "ac06fbd823fa52f760099d6c431cf0e2d217ff5edcbfcd5ea899094fbc6ee6be",
+      "legacy_sha256": "95236f7608e8267bdf7fcca4994ce7ddf89b257cf6e5885d9f3fbbc596c1b414"
     },
     "include/hw/timer/stm32f2xx_timer.h": {
-      "upstream_sha256": "dbeec8f54232b7c5014466912252c449323018b5a98951750d8d1ca48dc5f411"
+      "upstream_sha256": "c9d7a697d6b6abbb33df390004eb93ca6fd1d1a2c76913c7b3fb59b1f7cd5025",
+      "legacy_sha256": "a54f4df0f2a7659b35d0d4194c0823b29b34278f910b1496edae173b0f9699e3"
     },
     "target/arm/cpu.h": {
-      "upstream_sha256": "fb19c187ea418c26d3d13acd996673ea5e2df92c639306bc0a7124fac923c91c"
+      "upstream_sha256": "704adc043f91c0c1c656ee52979fc23f6db6ec935af5fbbc53d53bc807cf1dc8",
+      "legacy_sha256": "6ee1ce75a8d2e762b9a33cbfe5d5e650064fa2e4d62ba1174224b302716a26c5"
     },
     "target/arm/tcg/a64.decode": {
-      "upstream_sha256": "8b7ea3ad76d4a71c2a283b1cc778bc69cbe0fa0eeb59060cbabffb0d9452c5f6"
-    },
-    "target/arm/tcg/helper.h": {
-      "upstream_sha256": "1d8f0764b81a805f73500b7cb140176e20505dc362a1d87be3b46c3adfc67f2f"
+      "upstream_sha256": "752c95108544a4a4582efa318b1aae0418ad16aeb2f27cb9877c4849501013fc",
+      "legacy_sha256": "a1386d5a4f84202e68da09d4e76f3ed212094cba716828643066e663b51fa4c6"
     },
     "target/arm/tcg/op_helper.c": {
-      "upstream_sha256": "8e83606e52e74bb358e17c5a44c6d20740af9f695ee78cbcdfa46853fd0abecc"
+      "upstream_sha256": "2bc76a953729810e9021432ccf0e237550787ab83122184816ab2295ae5ba871",
+      "legacy_sha256": "62e5c028907f0b2d154bac38f8e89f082c108597461e4b1214259af46c5e367d"
     },
     "target/arm/tcg/translate-a64.c": {
-      "upstream_sha256": "1599b46ff223457abf637abc871b6f9311425d31cd7528ddc90c79807fd1af56"
+      "upstream_sha256": "115e7482232afcc1f56f741793a0384d6079afa8b0807e0c6d91f2bc8c0a016f",
+      "legacy_sha256": "727a344c846dff3e79ad815bfd1a92fbd0830a19400b64fc90d9b0dc1fae7894"
+    },
+    "target/arm/tcg/helper-defs.h": {
+      "upstream_sha256": "ee5eb3f5369bfe0623d38a4351a2df4f6e1f70c9b27be3d9ffdbdbabb898f758"
+    }
+  },
+  "obsolete": {
+    "target/arm/tcg/helper.h": {
+      "legacy_sha256": "57f5794ddb3fd3056e078b9a414993fc718612ffd5ad94ed0783e24f538df7eb",
+      "note": "Split upstream in 11.x into helper-defs.h and helper-a64-defs.h; the model helper moved to helper-defs.h."
     }
   }
 }

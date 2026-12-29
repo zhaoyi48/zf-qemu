@@ -27,13 +27,12 @@
 #include "qemu/module.h"
 #include "qemu/timer.h"
 #include "hw/arm/boot.h"
-#include "hw/arm/machines-qom.h"
-#include "hw/boards.h"
+#include "hw/core/boards.h"
 #include "hw/core/cpu.h"
-#include "hw/loader.h"
-#include "hw/irq.h"
-#include "hw/qdev-properties.h"
-#include "hw/sysbus.h"
+#include "hw/core/loader.h"
+#include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/sysbus.h"
 #include "hw/pci/pci_host.h"
 #include "hw/pci-host/designware.h"
 #include "hw/intc/arm_gicv3_common.h"
@@ -46,6 +45,7 @@
 #include "target/arm/cpu.h"
 #include "target/arm/arm-powerctl.h"
 #include "nikon-raw-pixels.h"
+#include "system/memory.h"
 
 #define TYPE_NIKON_Z9_LAB "nikon-z63-z9lab"
 #define Z9_NAND_MAIN 2048u
@@ -2289,8 +2289,8 @@ static bool graphics_render_yuva(NikonZ9State *s, const Z9ImageInput *in, bool o
     if (!colors || !alphas) {
         return false;
     }
-    cpu_physical_memory_read(color, colors, color_end);
-    cpu_physical_memory_read(alpha, alphas, alpha_end);
+    address_space_read(&address_space_memory, color, MEMTXATTRS_UNSPECIFIED, colors, color_end);
+    address_space_read(&address_space_memory, alpha, MEMTXATTRS_UNSPECIFIED, alphas, alpha_end);
     for (unsigned y = y0; y <= y1; y++) {
         Z9ImageSpan *span = &spans[y - y0];
         for (unsigned x = span->begin & ~1U; x < span->end; x += 2) {
@@ -2344,10 +2344,9 @@ static bool graphics_render_yuva(NikonZ9State *s, const Z9ImageInput *in, bool o
         if (span->end) {
             unsigned first = span->begin & ~1U, last = (span->end + 1) & ~1U;
             uint64_t off = (uint64_t)span->row * stride + first * color_bpp;
-            cpu_physical_memory_write(color + off, colors + off, (last - first) * color_bpp);
+            address_space_write(&address_space_memory, color + off, MEMTXATTRS_UNSPECIFIED, colors + off, (last - first) * color_bpp);
             off = (uint64_t)span->row * pitch + (planar ? first : span->begin);
-            cpu_physical_memory_write(alpha + off, alphas + off,
-                                      planar ? last - first : span->end - span->begin);
+            address_space_write(&address_space_memory, alpha + off, MEMTXATTRS_UNSPECIFIED, alphas + off, planar ? last - first : span->end - span->begin);
         }
     }
     *destination = color;
@@ -2448,7 +2447,7 @@ static bool graphics_render_image(NikonZ9State *s)
     if (!source) {
         return false;
     }
-    cpu_physical_memory_read(src, source, src_bytes);
+    address_space_read(&address_space_memory, src, MEMTXATTRS_UNSPECIFIED, source, src_bytes);
     Z9ImageInput input = {
         /* 402129d0 emits child origin/end from image+10/+14 and parent
          * pitch/height from its texture. Geometry remains child-relative;
@@ -2469,7 +2468,7 @@ static bool graphics_render_image(NikonZ9State *s)
         if (!target) {
             return false;
         }
-        cpu_physical_memory_read(dst, target, dst_bytes);
+        address_space_read(&address_space_memory, dst, MEMTXATTRS_UNSPECIFIED, target, dst_bytes);
         for (unsigned y = y0; y <= y1; y++) {
             for (unsigned x = x0; x <= x1; x++) {
                 double sx, sy;
@@ -2483,7 +2482,7 @@ static bool graphics_render_image(NikonZ9State *s)
                 pixels++;
             }
         }
-        cpu_physical_memory_write(dst, target, dst_bytes);
+        address_space_write(&address_space_memory, dst, MEMTXATTRS_UNSPECIFIED, target, dst_bytes);
     }
     g->image_pending = false;
     g->image_jobs++;
@@ -2751,7 +2750,7 @@ static bool graphics_path_queue(NikonZ9State *s, uint64_t command)
     /* 40226358/378 and 402373b0/bc flush exactly 16 bytes; the
      * following word belongs to adjacent storage, not a terminator. */
     uint8_t header[16];
-    cpu_physical_memory_read(command, header, sizeof(header));
+    address_space_read(&address_space_memory, command, MEMTXATTRS_UNSPECIFIED, header, sizeof(header));
     uint32_t first = ldl_le_p(header), n = first & 0xffffff;
     uint32_t bytes = ldl_le_p(header + 12);
     uint64_t seg_phys, coords_phys;
@@ -2787,8 +2786,8 @@ static bool graphics_path_queue(NikonZ9State *s, uint64_t command)
     g_autofree Z9PathEdge *edges = g_new(Z9PathEdge, Z9_PATH_MAX_EDGES);
     g_autofree Z9PathEdge *center = g_new(Z9PathEdge, Z9_PATH_MAX_EDGES);
     g_autofree Z9PathContour *contours = g_new0(Z9PathContour, n);
-    cpu_physical_memory_read(seg_phys, segments, n);
-    cpu_physical_memory_read(coords_phys, coords, bytes);
+    address_space_read(&address_space_memory, seg_phys, MEMTXATTRS_UNSPECIFIED, segments, n);
+    address_space_read(&address_space_memory, coords_phys, MEMTXATTRS_UNSPECIFIED, coords, bytes);
     unsigned at = 0, count = 0, nc = 0, cn = 0, previous = 0;
     double x = 0, y = 0, start_x = 0, start_y = 0;
     double control_x = 0, control_y = 0;
@@ -2973,8 +2972,8 @@ static bool graphics_zero_path_yuva(NikonZ9State *s, const uint8_t *mask,
     if (!colors || !alphas) {
         return false;
     }
-    cpu_physical_memory_read(color, colors, ce);
-    cpu_physical_memory_read(alpha, alphas, ae);
+    address_space_read(&address_space_memory, color, MEMTXATTRS_UNSPECIFIED, colors, ce);
+    address_space_read(&address_space_memory, alpha, MEMTXATTRS_UNSPECIFIED, alphas, ae);
     /* Transparent SRC attenuates alpha by the uncovered fraction. Preserve
      * straight color for partial coverage; fully cleared pixels retain the
      * measured zero-paint convention (even pixel owns shared chroma). */
@@ -3011,9 +3010,8 @@ static bool graphics_zero_path_yuva(NikonZ9State *s, const uint8_t *mask,
         }
         if (last) {
             uint64_t off = (uint64_t)y * pitch + first;
-            cpu_physical_memory_write(color + off * color_bpp, colors + off * color_bpp,
-                                      (last - first) * color_bpp);
-            cpu_physical_memory_write(alpha + off, alphas + off, last - first);
+            address_space_write(&address_space_memory, color + off * color_bpp, MEMTXATTRS_UNSPECIFIED, colors + off * color_bpp, (last - first) * color_bpp);
+            address_space_write(&address_space_memory, alpha + off, MEMTXATTRS_UNSPECIFIED, alphas + off, last - first);
         }
     }
     return true;
@@ -3060,8 +3058,8 @@ static bool graphics_black_path_yuva(NikonZ9State *s, const uint8_t *mask,
     g_autofree uint8_t *colors = g_try_malloc(ce);
     g_autofree uint8_t *alphas = g_try_malloc(ae);
     if (!colors || !alphas) { return false; }
-    cpu_physical_memory_read(color, colors, ce);
-    cpu_physical_memory_read(alpha, alphas, ae);
+    address_space_read(&address_space_memory, color, MEMTXATTRS_UNSPECIFIED, colors, ce);
+    address_space_read(&address_space_memory, alpha, MEMTXATTRS_UNSPECIFIED, alphas, ae);
     for (unsigned y = 0; y < height; y++) {
         unsigned first = pitch, last = 0;
         for (unsigned x = 0; x < pitch; x += 2) {
@@ -3098,8 +3096,8 @@ static bool graphics_black_path_yuva(NikonZ9State *s, const uint8_t *mask,
         }
         if (last) {
             uint64_t off = (uint64_t)y * pitch + first;
-            cpu_physical_memory_write(color + off * bpp, colors + off * bpp, (last - first) * bpp);
-            cpu_physical_memory_write(alpha + off, alphas + off, last - first);
+            address_space_write(&address_space_memory, color + off * bpp, MEMTXATTRS_UNSPECIFIED, colors + off * bpp, (last - first) * bpp);
+            address_space_write(&address_space_memory, alpha + off, MEMTXATTRS_UNSPECIFIED, alphas + off, last - first);
         }
     }
     return true;
@@ -3198,7 +3196,7 @@ static bool graphics_render_path(NikonZ9State *s)
         return false;
     }
     if (window_bytes) {
-        cpu_physical_memory_read(target + window_offset, buffer, window_bytes);
+        address_space_read(&address_space_memory, target + window_offset, MEMTXATTRS_UNSPECIFIED, buffer, window_bytes);
     }
     unsigned start_count = 0, next_start = 0, active_count = 0;
     for (unsigned i = 0; i < g->path_edge_count; i++) {
@@ -3299,7 +3297,7 @@ static bool graphics_render_path(NikonZ9State *s)
             return false;
         }
     } else if (window_bytes) {
-        cpu_physical_memory_write(target + window_offset, buffer, window_bytes);
+        address_space_write(&address_space_memory, target + window_offset, MEMTXATTRS_UNSPECIFIED, buffer, window_bytes);
     }
     g->path_pending = false;
     g->path_jobs++;
@@ -3377,7 +3375,7 @@ static bool graphics_clear_packet(NikonZ9State *s, unsigned reg)
             }
         }
         for (unsigned y = 0; y < height; y++) {
-            cpu_physical_memory_write(target + (uint64_t)y * stride, row, width * bpp);
+            address_space_write(&address_space_memory, target + (uint64_t)y * stride, MEMTXATTRS_UNSPECIFIED, row, width * bpp);
         }
         g->clear_target = target;
         g->clear_jobs++;
@@ -3988,9 +3986,9 @@ static bool zr_secondary_resample(NikonZ9State *s)
     if (!input || !output || !coverage) {
         return false;
     }
-    cpu_physical_memory_read(src, input, sb);
-    cpu_physical_memory_read(color, output, cb);
-    cpu_physical_memory_read(alpha, coverage, ab);
+    address_space_read(&address_space_memory, src, MEMTXATTRS_UNSPECIFIED, input, sb);
+    address_space_read(&address_space_memory, color, MEMTXATTRS_UNSPECIFIED, output, cb);
+    address_space_read(&address_space_memory, alpha, MEMTXATTRS_UNSPECIFIED, coverage, ab);
     Z9ImageInput in = {.bytes = input + ((uint64_t)cy * sp + cx) * 4,
                        .width = sw, .height = sh,
                        .stride = sp * 4, .filter = g->config48[0x4b7] == 1};
@@ -4011,8 +4009,8 @@ static bool zr_secondary_resample(NikonZ9State *s)
             graphics_yuv_encode(g, rgba, output + (uint64_t)y * pitch * 2 + x * 2);
         }
     }
-    cpu_physical_memory_write(color, output, cb);
-    cpu_physical_memory_write(alpha, coverage, ab);
+    address_space_write(&address_space_memory, color, MEMTXATTRS_UNSPECIFIED, output, cb);
+    address_space_write(&address_space_memory, alpha, MEMTXATTRS_UNSPECIFIED, coverage, ab);
     g->zr_secondary_jobs++;
     g->zr_secondary_pixels += (uint64_t)width * height;
     g->zr_secondary_source = src;
@@ -4240,7 +4238,7 @@ static bool graphics_submit(NikonZ9State *s, uint32_t count)
                 "c7a2d85834969d4ed236b979c78d07f4478814ea15614a1f965bd71962b9d394",
                 "f7b11e4c7f46b46b927a8ee15476061eb325c12b69ee03c31a2e28da5ee1b9d8",
             };
-            cpu_physical_memory_read(command, raw, sizeof(raw));
+            address_space_read(&address_space_memory, command, MEMTXATTRS_UNSPECIFIED, raw, sizeof(raw));
             g_autofree char *fingerprint = g_compute_checksum_for_data(
                 G_CHECKSUM_SHA256, raw, sizeof(raw));
             unsigned mode;
@@ -5151,7 +5149,7 @@ static bool engine1548_scanout_fetch(NikonZ9State *s)
         s->engine1548_video_uv = video_uv;
     }
     s->engine1548_layer_request[1][0] = 0;
-    dpy_gfx_update(s->engine1548_console, 0, 0, width, height);
+    qemu_console_update(s->engine1548_console, 0, 0, width, height);
     return true;
 }
 
@@ -5171,9 +5169,10 @@ static void engine1548_scanout_tick(void *opaque)
               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 33333333);
 }
 
-static void engine1548_console_update(void *opaque)
+static bool engine1548_console_update(void *opaque)
 {
     /* QMP screendump/host refresh never creates a frame or interrupt. */
+    return true;
 }
 
 static const GraphicHwOps engine1548_console_ops = {
@@ -9807,7 +9806,7 @@ static void statistics_tick(void *opaque)
             for (unsigned x = 0; x < 30; x++) {
                 stw_le_p(row + x * 2, s->statistics_means[y][x]);
             }
-            cpu_physical_memory_write(target + (uint64_t)n * 1536 + y * 64, row, sizeof(row));
+            address_space_write(&address_space_memory, target + (uint64_t)n * 1536 + y * 64, MEMTXATTRS_UNSPECIFIED, row, sizeof(row));
         }
     }
     s->statistics_target = target;
@@ -10247,7 +10246,7 @@ static bool engine1524_mvd_process(NikonZ9State *s)
                               s->engine1524_input_stride == stride ?
                               s->engine1524_previous_luma : current;
     uint8_t *records = g_malloc(result_view_bytes);
-    cpu_physical_memory_read(destination, records, result_view_bytes);
+    address_space_read(&address_space_memory, destination, MEMTXATTRS_UNSPECIFIED, records, result_view_bytes);
     unsigned vectors = 0;
     uint64_t absolute_error = 0;
     for (unsigned gy = 0; gy < rows; gy++) {
@@ -10288,8 +10287,8 @@ static bool engine1524_mvd_process(NikonZ9State *s)
     }
     g_autofree char *input_sha = g_compute_checksum_for_data(
         G_CHECKSUM_SHA256, current, luma_bytes);
-    cpu_physical_memory_write(source, current, luma_bytes);
-    cpu_physical_memory_write(destination, records, result_view_bytes);
+    address_space_write(&address_space_memory, source, MEMTXATTRS_UNSPECIFIED, current, luma_bytes);
+    address_space_write(&address_space_memory, destination, MEMTXATTRS_UNSPECIFIED, records, result_view_bytes);
     g_free(records);
     g_free(s->engine1524_previous_luma);
     s->engine1524_previous_luma = g_memdup2(current, luma_bytes);
@@ -21722,7 +21721,7 @@ static G_GNUC_UNUSED void nikon_z9_init(MachineState *machine)
             error_report("nor-model requires bootstrap-fixtures=on");
             exit(1);
         }
-        memory_region_init_rom_device_nomigrate(&s->image_ram, OBJECT(s),
+        memory_region_init_rom_device(&s->image_ram, OBJECT(s),
             &nor_window_ops, s, "z9.main-image", 128 * MiB, &error_fatal);
         s->nor_flags = 0x80;
         s->nor_command_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, nor_command_complete, s);
@@ -21962,7 +21961,7 @@ static G_GNUC_UNUSED void nikon_z9_init(MachineState *machine)
             error_report("engine1548-scanout-model requires bootstrap, config and control models");
             exit(1);
         }
-        s->engine1548_console = graphic_console_init(NULL, 0, &engine1548_console_ops, s);
+        s->engine1548_console = qemu_graphic_console_create(NULL, 0, &engine1548_console_ops, s);
         qemu_console_resize(s->engine1548_console, 1, 1);
     }
     s->event_aux0_irq = qdev_get_gpio_in(gic, 0x102 - 32);

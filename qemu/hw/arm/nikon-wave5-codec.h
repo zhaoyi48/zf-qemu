@@ -3,7 +3,21 @@
  * no Nikon firmware, microcode or compression implementation is included.
  * Input planes are immutable actual DMA snapshots, never preview upshifts.
  */
+/* x265 4.x defines the H.265 Table D.2 PicStruct enumerators, which collide
+ * with x264's pic_struct_e names when both public headers are read in one
+ * translation unit. Rename x265's copies while its header is parsed, then
+ * restore the x264 names the codec code uses. */
+#define PIC_STRUCT_AUTO X265_PIC_STRUCT_AUTO
+#define PIC_STRUCT_TOP_BOTTOM X265_PIC_STRUCT_TOP_BOTTOM
+#define PIC_STRUCT_BOTTOM_TOP X265_PIC_STRUCT_BOTTOM_TOP
+#define PIC_STRUCT_TOP_BOTTOM_TOP X265_PIC_STRUCT_TOP_BOTTOM_TOP
+#define PIC_STRUCT_BOTTOM_TOP_BOTTOM X265_PIC_STRUCT_BOTTOM_TOP_BOTTOM
 #include <x265.h>
+#undef PIC_STRUCT_AUTO
+#undef PIC_STRUCT_TOP_BOTTOM
+#undef PIC_STRUCT_BOTTOM_TOP
+#undef PIC_STRUCT_TOP_BOTTOM_TOP
+#undef PIC_STRUCT_BOTTOM_TOP_BOTTOM
 #include <x264.h>
 
 typedef struct WlHevcCodec {

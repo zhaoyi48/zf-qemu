@@ -31,18 +31,19 @@
 #include "ui/console.h"
 #include "ui/input.h"
 #include "qapi/visitor.h"
+#include "qapi/qapi-type-infos-common.h"
 #include "qemu/cutils.h"
+#include "qemu/target-info.h"
 #include "qemu/error-report.h"
 #include "system/reset.h"
 #include "system/runstate.h"
 #include "target/arm/arm-powerctl.h"
-#include "hw/boards.h"
-#include "hw/arm/machines-qom.h"
+#include "hw/core/boards.h"
 #include "hw/arm/boot.h"
-#include "hw/loader.h"
+#include "hw/core/loader.h"
 #include "hw/intc/arm_gicv3.h"
-#include "hw/qdev-properties.h"
-#include "hw/irq.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/irq.h"
 #include "qobject/qlist.h"
 #include "chardev/char-fe.h"
 #include "system/system.h"
@@ -53,6 +54,8 @@
  * system/device_tree.c includes it the same way, and CONFIG_FDT is set in
  * this build (verified in build/config-host.h). */
 #include <libfdt.h>
+#include "system/address-spaces.h"
+#include "system/memory.h"
 
 #define TYPE_NIKON_Z63 MACHINE_TYPE_NAME("nikon-z63")
 #define NIKON_Z63(obj) OBJECT_CHECK(NikonZ63State, (obj), TYPE_NIKON_Z63)
@@ -1084,10 +1087,10 @@ static void z63_dma_start(NikonZ63State *s, unsigned channel, unsigned bank)
             if (fill) {
                 memset(buf, pattern, row_bytes);
             } else {
-                cpu_physical_memory_read(src_row, buf, row_bytes);
+                address_space_read(&address_space_memory, src_row, MEMTXATTRS_UNSPECIFIED, buf, row_bytes);
             }
             /* Row at a time; a bad address lands in the unmodeled trap. */
-            cpu_physical_memory_write(dst_row, buf, row_bytes);
+            address_space_write(&address_space_memory, dst_row, MEMTXATTRS_UNSPECIFIED, buf, row_bytes);
         }
     }
 
@@ -3570,9 +3573,8 @@ static void z63_release_write(void *opaque, hwaddr offset, uint64_t value,
         if (!(value & (1U << i))) {
             continue;
         }
-        cpu_physical_memory_read(Z63_MAILBOX_MAGIC, &magic, sizeof(magic));
-        cpu_physical_memory_read(Z63_MAILBOX_ENTRY + (i - 1) * 8, &entry,
-                                 sizeof(entry));
+        address_space_read(&address_space_memory, Z63_MAILBOX_MAGIC, MEMTXATTRS_UNSPECIFIED, &magic, sizeof(magic));
+        address_space_read(&address_space_memory, Z63_MAILBOX_ENTRY + (i - 1) * 8, MEMTXATTRS_UNSPECIFIED, &entry, sizeof(entry));
         magic = le32_to_cpu(magic);
         entry = le64_to_cpu(entry);
 
@@ -3963,14 +3965,14 @@ static void z63_load_li(NikonZ63State *s)
 
         if (s->li_ready && s->li_restage) {
             uint8_t before[16];
-            cpu_physical_memory_read(Z63_LI_KERNEL_ADDR, before, sizeof(before));
+            address_space_read(&address_space_memory, Z63_LI_KERNEL_ADDR, MEMTXATTRS_UNSPECIFIED, before, sizeof(before));
             error_report("ZF_LI_RESTAGE: kernel before reload %016" PRIx64
                          "%016" PRIx64 "; explicit direct-loader diagnostic, "
                          "NAND loading remains unverified",
                          ldq_le_p(before), ldq_le_p(before + 8));
-            cpu_physical_memory_write(Z63_LI_KERNEL_ADDR, kernel, kernel_len);
-            cpu_physical_memory_write(Z63_LI_INITRD_ADDR, initrd, initrd_len);
-            cpu_physical_memory_write(Z63_LI_DTB_ADDR, buf, fdt_totalsize(buf));
+            address_space_write(&address_space_memory, Z63_LI_KERNEL_ADDR, MEMTXATTRS_UNSPECIFIED, kernel, kernel_len);
+            address_space_write(&address_space_memory, Z63_LI_INITRD_ADDR, MEMTXATTRS_UNSPECIFIED, initrd, initrd_len);
+            address_space_write(&address_space_memory, Z63_LI_DTB_ADDR, MEMTXATTRS_UNSPECIFIED, buf, fdt_totalsize(buf));
         } else {
         rom_add_blob_fixed("z63-li-kernel", kernel, kernel_len,
                            Z63_LI_KERNEL_ADDR);
@@ -4137,6 +4139,12 @@ static void z63_cpu3_handoff_on_cpu(CPUState *cs, run_on_cpu_data data)
      * replaces the mask ROM's release path (service 0x082013e0, called
      * from the RTOS's Linux loader at 0x40c9ce30) which is unavailable. */
     arm_emulate_firmware_reset(cs, 1);
+    /* 11.2's arm_emulate_firmware_reset only rewrites the EL3/EL2 control
+     * words; the translated hflags cached in env must be rebuilt before the
+     * core runs, as arm-powerctl's PSCI CPU_ON path does. Without this the
+     * core keeps its old EL3/secure view and takes a synchronous exception
+     * through the (unmapped) zero vector at 0x200. */
+    arm_rebuild_hflags(&cpu->env);
 
     /* The same ROM service also hands the non-secure core its interrupts. */
     z63_gic_release_ppis_to_nonsecure(3);
@@ -4195,7 +4203,7 @@ static void z63_li_wait_tick(void *opaque)
     MachineState *machine = MACHINE(s);
     uint8_t hdr[8] = { 0 };
 
-    cpu_physical_memory_read(Z63_SHARE_MEM_BASE + 8, hdr, sizeof(hdr));
+    address_space_read(&address_space_memory, Z63_SHARE_MEM_BASE + 8, MEMTXATTRS_UNSPECIFIED, hdr, sizeof(hdr));
     if (memcmp(hdr, "MASTER", 7) != 0) {
         timer_mod(s->li_wait_timer,
                   qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
@@ -4242,17 +4250,17 @@ static void z63_machine_reset(MachineState *machine, ResetType type)
 /* ------------------------------------------------------------------ */
 
 /* The display window's keyboard, as camera buttons (nikon-z63-mcu.h). */
-static void z63_kbd_event(DeviceState *dev, QemuConsole *src, InputEvent *evt)
+static void z63_kbd_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
 {
     NikonZ63State *s = NIKON_Z63(qdev_get_machine());
-    InputKeyEvent *key;
+    QemuInputKeyEvent *key;
 
     if (evt->type != INPUT_EVENT_KIND_KEY) {
         return;
     }
-    key = evt->u.key.data;
+    key = &evt->key;
     if (s->real_mcu_built) {
-        z63_mcukeys_kbd(&s->real_mcu, qemu_input_key_value_to_qcode(key->key),
+        z63_mcukeys_kbd(&s->real_mcu, qemu_input_linux_to_qcode(key->key),
                         key->down);
         z63_release_contacts(s);
         return;
@@ -4260,7 +4268,7 @@ static void z63_kbd_event(DeviceState *dev, QemuConsole *src, InputEvent *evt)
     if (!s->mcu_peer || !s->mcu.queue) {
         return;
     }
-    z63_mcu_kbd(&s->mcu, qemu_input_key_value_to_qcode(key->key), key->down);
+    z63_mcu_kbd(&s->mcu, qemu_input_linux_to_qcode(key->key), key->down);
 }
 
 static const QemuInputHandler z63_kbd_handler = {
@@ -7341,12 +7349,14 @@ static void z63_machine_class_init(ObjectClass *oc, const void *data)
     mc->minimum_page_bits = 10;
 
     object_class_property_add(oc, "soc-revision", "uint8",
+                              &uint8_type_info,
                               z63_prop_get_soc_revision,
                               z63_prop_set_soc_revision, NULL, NULL);
     object_class_property_set_description(oc, "soc-revision",
         "Virtual silicon revision nibble (bits 28..31) reported by the TOP "
         "identity word at 0x0d150000. Not measured from hardware.");
     object_class_property_add(oc, "soc-chip-id", "uint8",
+                              &uint8_type_info,
                               z63_prop_get_soc_chip_id,
                               z63_prop_set_soc_chip_id, NULL, NULL);
     object_class_property_set_description(oc, "soc-chip-id",
@@ -7361,6 +7371,7 @@ static void z63_machine_class_init(ObjectClass *oc, const void *data)
         "with the initramfs range before it is written; no CPU is started. "
         "Nothing is fabricated: an unrecognised container is a fatal error.");
     object_class_property_add(oc, "gpio-input-level", "uint64",
+                              &uint64_type_info,
                               z63_prop_get_gpio_input,
                               z63_prop_set_gpio_input, NULL, NULL);
     object_class_property_set_description(oc, "gpio-input-level",
@@ -7630,6 +7641,7 @@ static void z63_machine_class_init(ObjectClass *oc, const void *data)
         "once something powers the gyroscope, which stock firmware never "
         "does. Settable at run time with qom-set. See nikon-z63-imu.h.");
     object_class_property_add(oc, "i2c-byte-ns", "uint32",
+                              &uint32_type_info,
                               z63_prop_get_i2c_ns,
                               z63_prop_set_i2c_ns, NULL, NULL);
     object_class_property_set_description(oc, "i2c-byte-ns",
@@ -7638,6 +7650,7 @@ static void z63_machine_class_init(ObjectClass *oc, const void *data)
         "divisors give about 24000 at an unmeasured 100 MHz pclk. See "
         "nikon-z63-i2c.h.");
     object_class_property_add(oc, "imu-clock-ppm", "int32",
+                              &int32_type_info,
                               z63_prop_get_imu_ppm,
                               z63_prop_set_imu_ppm, NULL, NULL);
     object_class_property_set_description(oc, "imu-clock-ppm",
@@ -7898,6 +7911,7 @@ static void z63_machine_class_init(ObjectClass *oc, const void *data)
         "ROM and is in no firmware package, so this substitutes for missing "
         "code rather than modelling it. Off by default.");
     object_class_property_add(oc, "cpu3-entry", "uint64",
+                              &uint64_type_info,
                               z63_prop_get_cpu3_entry,
                               z63_prop_set_cpu3_entry, NULL, NULL);
     object_class_property_set_description(oc, "cpu3-entry",
@@ -7914,7 +7928,7 @@ static const TypeInfo z63_machine_info = {
     .instance_size = sizeof(NikonZ63State),
     .instance_init = z63_machine_instance_init,
     .class_init    = z63_machine_class_init,
-    .interfaces    = aarch64_machine_interfaces,
+    .is_available  = target_aarch64,
 };
 
 /*
@@ -7998,7 +8012,7 @@ static const TypeInfo z63_mcu_machine_info = {
     .parent        = TYPE_MACHINE,
     .instance_size = sizeof(NikonZ63McuMachine),
     .class_init    = z63_mcu_machine_class_init,
-    .interfaces    = arm_machine_interfaces,
+    .is_available  = target_base_arm,
 };
 
 static void z63_machine_init(void)

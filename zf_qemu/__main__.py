@@ -55,9 +55,9 @@ def main():
                     time.sleep(.2)
             else:
                 raise TimeoutError('QMP was not ready within 120 seconds')
-            # Virtual boot-position lever: preserve the tested external input sequence.
-            qmp(run, 'qom-set', {'path': '/machine', 'property': 'mcu-pins', 'value': 'C5=1'})
-            time.sleep(3)
+            # Hold the power switch on: PC5 low is "on". The old 3-second
+            # high pulse ("off") raced the RTOS boot and could send it into
+            # its stand-by power-down before the display came up.
             qmp(run, 'qom-set', {'path': '/machine', 'property': 'mcu-pins', 'value': 'C5=0'})
             print('QMP ready; running until stopped.' if args.seconds is None else 'QMP ready.', flush=True)
             try:

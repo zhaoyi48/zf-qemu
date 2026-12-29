@@ -1,0 +1,17 @@
+[project]
+name = "zf-qemu"
+version = "0.1.0"
+description = "Nikon Zf C3.01 machine model launcher and browser console built on official QEMU 11.2.0"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pillow>=10,<13",
+    # QEMU's configure step requires Meson >= 1.6.0 and Ninja; keeping them in
+    # this environment lets `uv run python tools/build.py` find them without
+    # separate system packages.
+    "meson>=1.6.0",
+    "ninja>=1.11",
+]
+
+[tool.uv]
+package = false

@@ -8,6 +8,8 @@
  */
 #include "qemu/thread.h"
 #include "nikon-wave5-codec.h"
+#include "system/address-spaces.h"
+#include "system/memory.h"
 
 #define WL_W5_BASE UINT64_C(0x16010000)
 #define WL_W5_INSTANCES 4

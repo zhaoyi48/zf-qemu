@@ -100,6 +100,8 @@
 #define HW_ARM_NIKON_Z63_SCANOUT_H
 
 #include <sys/mman.h>
+#include "system/address-spaces.h"
+#include "system/memory.h"
 
 #define Z63_DISP_R_OUTMODE   0x15cc
 #define Z63_DISP_R_W0        0x132c
@@ -476,8 +478,8 @@ static bool z63_scanout_yuva(Z63Scanout *s, unsigned slot, uint64_t base,
     crow = g_malloc(stride);
     arow = g_malloc(astride);
     for (unsigned y = 0; y < sh && dy0 + y < h; y++) {
-        cpu_physical_memory_read(color + (uint64_t)y * stride, crow, stride);
-        cpu_physical_memory_read(alpha + (uint64_t)y * astride, arow, astride);
+        address_space_read(&address_space_memory, color + (uint64_t)y * stride, MEMTXATTRS_UNSPECIFIED, crow, stride);
+        address_space_read(&address_space_memory, alpha + (uint64_t)y * astride, MEMTXATTRS_UNSPECIFIED, arow, astride);
         for (unsigned x = 0; x < sw && dx0 + x < w; x++) {
             const uint8_t *pair = crow + (x & ~1u) * 2;
             int in[3] = { pair[x & 1], pair[2] - 128, pair[3] - 128 };
@@ -601,9 +603,11 @@ static bool z63_scanout_video(Z63Scanout *s, unsigned mode,
         unsigned sy = y * source_h / vh;
         unsigned uv_row = sy / 2;
 
-        cpu_physical_memory_read(yp + (uint64_t)sy * ys, yrow, ys);
+        address_space_read(&address_space_memory, yp + (uint64_t)sy * ys,
+                           MEMTXATTRS_UNSPECIFIED, yrow, ys);
         if (uv_row != last_uv_row) {
-            cpu_physical_memory_read(cp + (uint64_t)uv_row * cs, crow, cs);
+            address_space_read(&address_space_memory, cp + (uint64_t)uv_row * cs,
+                               MEMTXATTRS_UNSPECIFIED, crow, cs);
             last_uv_row = uv_row;
         }
         for (unsigned x = 0; x < vw && x < w - left; x++) {
@@ -635,7 +639,7 @@ static void zf_panel_blank(QemuConsole *con, Z63LiveHeader *live)
     DisplaySurface *surface = qemu_console_surface(con);
     unsigned w = surface_width(surface), h = surface_height(surface);
     memset(surface_data(surface), 0, (size_t)surface_stride(surface) * h);
-    dpy_gfx_update_full(con);
+    qemu_console_update_full(con);
     if (live) {
         z63_live_begin(live);
         size_t bytes = (size_t)w * h * 4;
@@ -808,7 +812,7 @@ static bool z63_scanout_update(Z63Scanout *s)
             if (dy >= h) {
                 break;
             }
-            cpu_physical_memory_read(base + (uint64_t)y * stride, row, stride);
+            address_space_read(&address_space_memory, base + (uint64_t)y * stride, MEMTXATTRS_UNSPECIFIED, row, stride);
             for (x = 0; x < sw; x++) {
                 unsigned dx = ox + px + x;
                 uint32_t p;
@@ -867,7 +871,7 @@ static bool z63_scanout_update(Z63Scanout *s)
         z63_scanout_dump(s, dst, w, h);
         z63_scanout_live(s, dst, w, h);
         zf_panel_frame(s, mode, dst, w, h);
-        dpy_gfx_update_full(s->con);
+        qemu_console_update_full(s->con);
     }
     return drawn != 0;
 }
@@ -900,8 +904,9 @@ static void z63_scanout_tick(void *opaque)
 
 /* The console's refresh: the timer has already put the last frame in the
  * surface, so there is nothing to compose here. */
-static void z63_scanout_refresh(void *opaque)
+static bool z63_scanout_refresh(void *opaque)
 {
+    return true;
 }
 
 static const GraphicHwOps z63_scanout_ops = {
@@ -918,7 +923,7 @@ static void z63_scanout_init(Z63Display *disp, Z63Scanout *s,
     }
     /* No DeviceState: this board builds its blocks as plain memory regions
      * rather than as qdev devices, and the console does not need one. */
-    s->con = graphic_console_init(NULL, 0, &z63_scanout_ops, s);
+    s->con = qemu_graphic_console_create(NULL, 0, &z63_scanout_ops, s);
     /* Until the firmware programs a size, the console is the Z 8's mode-0
      * geometry so there is a window to look at; the first update replaces it
      * with whatever the registers actually say. */
@@ -953,6 +958,11 @@ static bool zf_panel_snapshot(Z63Scanout *s, const char *prefix, Error **errp)
         DisplaySurface *surface = qemu_console_surface(s->panel_con[i]);
         unsigned w = surface_width(surface), h = surface_height(surface);
         g_autofree char *path = g_strdup_printf("%s.%s.ppm", prefix, i ? "evf" : "lcd");
+        if (s->panel_blank[i]) {
+            /* Inactive output: the surface is black and the state JSON
+             * already marks it blank, so skip the multi-megabyte PPM. */
+            continue;
+        }
         if (surface_format(surface) != PIXMAN_x8r8g8b8) {
             error_setg(errp, "panel %u has unsupported host pixel format", i);
             return false;
@@ -1008,7 +1018,7 @@ static void zf_scanout_panels_init(Z63Scanout *s, const char *live)
         return;
     }
     s->panel_con[0] = s->con;
-    s->panel_con[1] = graphic_console_init(NULL, 1, &z63_scanout_ops, s);
+    s->panel_con[1] = qemu_graphic_console_create(NULL, 1, &z63_scanout_ops, s);
     qemu_console_resize(s->panel_con[1], 1280, 960);
     for (unsigned i = 0; i < 2; i++) {
         if (live && *live) {

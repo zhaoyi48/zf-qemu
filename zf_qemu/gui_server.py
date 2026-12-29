@@ -1,6 +1,6 @@
 """Loopback browser GUI for an interactive, indefinite Zf QEMU session."""
 from __future__ import annotations
-import argparse, base64, json, os, socket, struct, subprocess, threading, time, zlib
+import argparse, json, os, socket, struct, subprocess, threading, time, zlib
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,7 +11,9 @@ from .sd_upload import add_file as add_sd_file
 from . import retro_dial_positions as retro
 from . import lens
 from .runtime import Configuration
-from .qmp import query as qmp_query
+from .qmp import Connection as QmpConnection
+
+FRAME_FPS = 30.0
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = None
@@ -91,13 +93,17 @@ def make_test_chart_png(width=1024, height=682):
 class Session:
     def __init__(self):
         self.lock = threading.RLock()
+        self.qmp_lock = threading.RLock()
+        self.qmp_conn = None
         self.proc = None
         self.run = None
         self.capture_thread = None
         self.stop_capture = threading.Event()
         self.properties = set()
         self.last_state_read = 0.0
-        self.cache = {'status': 'not-started', 'lcd': None, 'evf': None, 'toplcd': None, 'updated': 0}
+        self.frame_data = {'lcd': None, 'evf': None}
+        self.cache = {'status': 'not-started', 'state': {}, 'frame': frame_meta(),
+                      'toplcd': None, 'updated': 0}
         self.lifecycle = "not-started"
         self.start_error = None
         self.log_path = None
@@ -174,7 +180,16 @@ class Session:
                 'path': str(TEST_INPUT), 'restarted': restarted}
 
     def qmp(self, name, args=None):
-        return qmp_query(self.run, name, args)
+        # QEMU's QMP chardev accepts one client at a time, so every caller
+        # (capture loop, controls, lifecycle) shares this connection. Only
+        # individual QMP commands take this lock, so the capture loop keeps
+        # running while a key press sleeps between its QMP writes.
+        with self.qmp_lock:
+            if self.qmp_conn is None or self.qmp_conn.run != self.run:
+                if self.qmp_conn is not None:
+                    self.qmp_conn.close()
+                self.qmp_conn = QmpConnection(self.run)
+            return self.qmp_conn.query(name, args)
 
     def start(self):
         self.lifecycle = "starting"
@@ -190,6 +205,10 @@ class Session:
                     pass
                 self.proc.poll()
             self._ensure_media()
+            with self.qmp_lock:
+                if self.qmp_conn is not None:
+                    self.qmp_conn.close()
+                    self.qmp_conn = None
             # Photo mode keeps Linux on CPU3 (the historical default); the
             # movie modes need the core back or the preview compositor stops
             # arming the display slots after the lever moves.
@@ -202,7 +221,7 @@ class Session:
             while time.monotonic() < deadline:
                 if self.proc.poll() is not None:
                     detail = self._startup_log()
-                    raise RuntimeError(f'WSL/QEMU exited with code {self.proc.returncode}: {detail or "no startup output"}')
+                    raise RuntimeError(f'QEMU exited with code {self.proc.returncode}: {detail or "no startup output"}')
                 try:
                     status = self.qmp('query-status')
                     if status.get('running'):
@@ -221,10 +240,12 @@ class Session:
                             threading.Thread(target=self._apply_mode_lever,
                                              args=(launched + MODE_LEVER_DELAY,),
                                              daemon=True).start()
-                        for level in ('1', '0'):
-                            self.qmp('qom-set', {'path': '/machine', 'property': 'mcu-pins', 'value': 'C5=' + level})
-                            if level == '1': time.sleep(3)
+                        # Hold PC5 low (power switch on). The old 3-second
+                        # high pulse ("off") could race the RTOS boot into its
+                        # stand-by power-down before the display came up.
+                        self.qmp('qom-set', {'path': '/machine', 'property': 'mcu-pins', 'value': 'C5=0'})
                         self.properties = {x['name'] for x in (self.qmp('qom-list', {'path': '/machine'}) or [])}
+                        self.frame_data = {'lcd': None, 'evf': None}
                         self.stop_capture.clear()
                         self.last_state_read = 0
                         self.capture_thread = threading.Thread(target=self._capture_loop, daemon=True)
@@ -273,8 +294,7 @@ class Session:
             snapshot['status'] = 'stopped' if self.run else 'not-started'
         if snapshot['status'] in ('starting', 'stopping', 'stopped', 'not-started', 'failed'):
             snapshot.update(state={'mcu-mode-lever': MODE_LEVER[self.mode]},
-                            lcd=None, evf=None, native_lcd=None,
-                            native_evf=None, toplcd=None)
+                            frame=frame_meta(), toplcd=None)
         return snapshot
 
     def logs(self):
@@ -296,9 +316,13 @@ class Session:
                 except Exception: self.proc.terminate()
                 try: self.proc.wait(5)
                 except subprocess.TimeoutExpired: self.proc.kill()
-            self.cache = {'status': 'stopped', 'state': {}, 'lcd': None, 'evf': None,
-                          'native_lcd': None, 'native_evf': None, 'test_input': False,
-                          'toplcd': None, 'updated': time.time()}
+            with self.qmp_lock:
+                if self.qmp_conn is not None:
+                    self.qmp_conn.close()
+                    self.qmp_conn = None
+            self.frame_data = {'lcd': None, 'evf': None}
+            self.cache = {'status': 'stopped', 'state': {}, 'frame': frame_meta(),
+                          'test_input': False, 'toplcd': None, 'updated': time.time()}
             self.lifecycle = "stopped"
             self.start_error = None
             self.fn_held = False
@@ -393,8 +417,10 @@ class Session:
                 log.write(json.dumps({'time': time.time(), 'key': 'fn', 'phase': phase}) + '\n')
             return {'accepted': True, 'key': 'fn', 'phase': phase, 'held': self.fn_held, 'locked': self.fn_locked}
 
-    def _read_state(self):
-        names = {x['name'] for x in (self.qmp('qom-list', {'path': '/machine'}) or [])}
+    def _read_state(self, names=None):
+        qmp = self.qmp
+        if names is None:
+            names = {x['name'] for x in (qmp('qom-list', {'path': '/machine'}) or [])}
         result = {}
         for prop in ('zf-panel-state', 'zf-toplcd-state', 'mcu-navigation', 'mcu-button', 'mcu-fn', 'mcu-menu',
                      'mcu-mode-adc', 'mcu-mode-lever', 'mcu-rotary', 'eye-near',
@@ -402,7 +428,7 @@ class Session:
                      'zf-charge-lamp-state', 'zf-charge-led-state', 'zf-lens-state', 'zf-retro-dial-profile',
                      'zf-sd-capability', 'zf-microsd-capability'):
             if prop in names:
-                try: result[prop] = self.qmp('qom-get', {'path': '/machine', 'property': prop})
+                try: result[prop] = qmp('qom-get', {'path': '/machine', 'property': prop})
                 except Exception as exc: result[prop] = {'error': repr(exc)}
         if isinstance(result.get('zf-retro-dial-profile'), str):
             try: result['zf-retro-dial-profile-parsed'] = json.loads(result['zf-retro-dial-profile'])
@@ -410,7 +436,7 @@ class Session:
         result['retro-dial-codes'] = self._retro_codes()
         if 'mcu-dial' in names:
             result['mcu-dial'] = '可用（写入式输入）'
-        result['status'] = self.qmp('query-status')
+        result['status'] = qmp('query-status')
         panel_value = result.get('zf-panel-state', '{}')
         panel = json.loads(panel_value) if isinstance(panel_value, str) else (panel_value or {})
         result['lcd_summary'] = panel.get('lcd', {})
@@ -549,42 +575,109 @@ class Session:
         return {'row0': values[0], 'row2': values[1], 'row5': values[2]}
 
     def _capture_loop(self):
-        # 0 disables the snapshot entirely (see ZF_GUI_CAPTURE_INTERVAL).
-        interval = float(os.environ.get('ZF_GUI_CAPTURE_INTERVAL', '0.333'))
+        # QMP access goes through Session.qmp (one shared connection). Frame
+        # capture and PNG encoding run outside the session lock, and the
+        # shared cache is replaced under a short lock, so input and lifecycle
+        # requests are not blocked by a frame tick.
+        raw_interval = os.environ.get('ZF_GUI_CAPTURE_INTERVAL')
+        capture_interval = float(raw_interval) if raw_interval not in (None, '') else None
+        names = set(self.properties)
+        has_panel_state = 'zf-panel-state' in names
+        has_snapshot = 'zf-panel-snapshot' in names
+        prefix = self.run / 'gui-frame'
+        lcd_path = prefix.with_name(prefix.name + '.lcd.ppm')
+        evf_path = prefix.with_name(prefix.name + '.evf.ppm')
+        state_path = prefix.with_name(prefix.name + '.json')
+        state = {}
+        panel = {}
+        signatures = {'lcd': None, 'evf': None}
+        frames = {'lcd': None, 'evf': None}
+        versions = {'lcd': 0, 'evf': 0}
+        blanks = {'lcd': True, 'evf': True}
+        last_state_read = 0.0
+        last_capture = 0.0
         while not self.stop_capture.is_set() and self.proc and self.proc.poll() is None:
             began = time.monotonic()
             try:
-                with self.lock:
-                    now = time.monotonic()
-                    if now - self.last_state_read >= 1.0 or not self.cache.get('state'):
-                        state, names = self._read_state()
-                        self.last_state_read = now
-                    else:
-                        state = self.cache.get('state', {})
-                        names = self.properties
-                    prefix = self.run / 'gui-frame'
-                    lcd_path = prefix.with_name(prefix.name + '.lcd.ppm')
-                    evf_path = prefix.with_name(prefix.name + '.evf.ppm')
-                    for path in (lcd_path, evf_path, prefix.with_name(prefix.name + '.json')):
-                        try: path.unlink()
-                        except FileNotFoundError: pass
-                    if interval > 0 and 'zf-panel-snapshot' in names:
-                        self.qmp('qom-set', {'path': '/machine', 'property': 'zf-panel-snapshot', 'value': str(prefix)})
-                    lcd = ppm_png(lcd_path) if lcd_path.exists() else b''
-                    evf = ppm_png(evf_path) if evf_path.exists() else b''
-                    if interval > 0 and not lcd:
+                if has_panel_state:
+                    panel = json.loads(self.qmp('qom-get', {
+                        'path': '/machine', 'property': 'zf-panel-state'}) or '{}')
+                changed = False
+                if began - last_state_read >= 1.0 or not state:
+                    state, _ = self._read_state(names)
+                    last_state_read = began
+                    changed = True
+                    if not has_panel_state:
+                        value = state.get('zf-panel-state', '{}')
+                        panel = json.loads(value) if isinstance(value, str) else (value or {})
+                if capture_interval is not None and capture_interval <= 0:
+                    # ZF_GUI_CAPTURE_INTERVAL=0 disables snapshots entirely;
+                    # device state still refreshes once per second.
+                    signatures = {'lcd': None, 'evf': None}
+                elif has_snapshot:
+                    current = {}
+                    targets = []
+                    for key in ('lcd', 'evf'):
+                        info = panel.get(key) if isinstance(panel, dict) else None
+                        info = info if isinstance(info, dict) else {}
+                        signature = (bool(info.get('blank', True)), info.get('frames'),
+                                     info.get('width'), info.get('height'))
+                        current[key] = (signature, info)
+                        if signature != signatures[key]:
+                            targets.append(key)
+                    due = capture_interval is None or began - last_capture >= capture_interval
+                    if targets and due:
+                        changed = True
+                        last_capture = began
+                        for path in (lcd_path, evf_path, state_path):
+                            try: path.unlink()
+                            except FileNotFoundError: pass
+                        self.qmp('qom-set', {
+                            'path': '/machine', 'property': 'zf-panel-snapshot',
+                            'value': str(prefix)})
+                        for key, path in (('lcd', lcd_path), ('evf', evf_path)):
+                            if key not in targets:
+                                continue
+                            signature, info = current[key]
+                            signatures[key] = signature
+                            if bool(info.get('blank', True)) or not path.exists():
+                                frames[key] = None
+                                blanks[key] = True
+                            else:
+                                frames[key] = ppm_png(path)
+                                blanks[key] = False
+                                versions[key] += 1
+                else:
+                    due = capture_interval is None or began - last_capture >= capture_interval
+                    if due:
+                        changed = True
+                        last_capture = began
                         ppm = self.run / 'gui-screen.ppm'
+                        for path in (lcd_path, evf_path, state_path, ppm):
+                            try: path.unlink()
+                            except FileNotFoundError: pass
                         self.qmp('screendump', {'filename': str(ppm)})
-                        lcd = ppm_png(ppm) if ppm.exists() else b''
+                        frames['lcd'] = ppm_png(ppm) if ppm.exists() else None
+                        blanks['lcd'] = not frames['lcd']
+                        if frames['lcd']:
+                            versions['lcd'] += 1
+                        signatures = {'lcd': None, 'evf': None}
+                if changed:
+                    self.frame_data = {'lcd': frames['lcd'], 'evf': frames['evf']}
+                    metadata = frame_meta(versions['lcd'], versions['evf'],
+                                          blanks['lcd'], blanks['evf'])
                     with self.lock:
                         self.cache = {'status': state.get('status', {}), 'state': state,
-                                      'lcd': b64(lcd), 'evf': b64(evf),
-                                      'native_lcd': b64(lcd), 'native_evf': b64(evf),
-                                      'test_input': False,
-                                      'toplcd': state.get('zf-toplcd-text') or state.get('zf-toplcd-state'), 'updated': time.time()}
+                                      'frame': metadata, 'test_input': False,
+                                      'toplcd': state.get('zf-toplcd-text') or state.get('zf-toplcd-state'),
+                                      'updated': time.time()}
             except Exception as exc:
-                with self.lock: self.cache = {'status': 'capture-error', 'error': repr(exc), 'updated': time.time()}
-            time.sleep(max(0, interval - (time.monotonic() - began)) if interval > 0 else 1.0)
+                with self.lock:
+                    self.cache = {'status': 'capture-error', 'error': repr(exc),
+                                  'frame': frame_meta(versions['lcd'], versions['evf'],
+                                                      blanks['lcd'], blanks['evf']),
+                                  'updated': time.time()}
+            time.sleep(max(0, 1 / FRAME_FPS - (time.monotonic() - began)))
 
     def press(self, key, repeat=1, interval=.26):
         allowed = {'menu', 'up', 'down', 'left', 'right', 'ok', 'play', 'delete', 'ae-af-lock', 'i', 'zoom-in', 'zoom-out', 'disp', 'movie', 'display-mode', 'fn', 'half-shutter', 'shutter'}
@@ -619,7 +712,9 @@ class Session:
                 if index + 1 < repeat: time.sleep(max(.03, min(float(interval), 2)))
         return {'accepted': repeat, 'key': key}
 
-def b64(data): return base64.b64encode(data).decode() if data else None
+def frame_meta(lcd=0, evf=0, lcd_blank=True, evf_blank=True):
+    return {'lcd': {'v': lcd, 'blank': lcd_blank},
+            'evf': {'v': evf, 'blank': evf_blank}}
 
 
 def tail(path, size):
@@ -672,6 +767,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('Cache-Control', 'no-store'); self.send_header('Content-Type', 'text/html; charset=utf-8'); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw); return
         if urlparse(self.path).path == '/api/state':
             self.out(S.snapshot())
+            return
+        if urlparse(self.path).path.startswith('/api/frame/'):
+            name = urlparse(self.path).path[len('/api/frame/'):]
+            if name.endswith('.png'):
+                name = name[:-4]
+            if name not in ('lcd', 'evf'):
+                self.send_error(404)
+                return
+            data = S.frame_data.get(name) if S else None
+            if not data:
+                self.send_response(204)
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/png')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
             return
         if urlparse(self.path).path == '/api/log':
             raw = S.logs().encode(); self.send_response(200); self.send_header('Content-Type','text/plain; charset=utf-8'); self.send_header('Content-Length',str(len(raw))); self.end_headers(); self.wfile.write(raw); return

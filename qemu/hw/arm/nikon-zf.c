@@ -3,7 +3,7 @@
  * No firmware, keys, captured application state or firmware patches here.
  */
 #include "qemu/osdep.h"
-#include "hw/boards.h"
+#include "hw/core/boards.h"
 #include "qapi/error.h"
 #include "qom/object.h"
 

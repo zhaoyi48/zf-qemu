@@ -74,6 +74,9 @@
  * as "9:8:7"; an empty list attaches none).
  */
 
+#include "system/address-spaces.h"
+#include "system/memory.h"
+
 #ifndef HW_ARM_NIKON_Z63_SIO_H
 #define HW_ARM_NIKON_Z63_SIO_H
 
@@ -146,7 +149,7 @@ static void z63_sio_dma_pump(Z63Sio *s, unsigned inst)
     while (p->rx_queued && p->received < p->units) {
         uint8_t b[2] = { p->rx[p->rx_head], p->rx[p->rx_head] >> 8 };
 
-        cpu_physical_memory_write(p->dst + 2 * p->received, b, 2);
+        address_space_write(&address_space_memory, p->dst + 2 * p->received, MEMTXATTRS_UNSPECIFIED, b, 2);
         p->rx_head = (p->rx_head + 1) % Z63_SIO_FIFO;
         p->rx_queued--;
         p->received++;
@@ -154,7 +157,7 @@ static void z63_sio_dma_pump(Z63Sio *s, unsigned inst)
     while (p->tx_queued < Z63_SIO_FIFO && p->sent < p->units) {
         uint8_t b[2];
 
-        cpu_physical_memory_read(p->src + 2 * p->sent, b, 2);
+        address_space_read(&address_space_memory, p->src + 2 * p->sent, MEMTXATTRS_UNSPECIFIED, b, 2);
         p->tx[(p->tx_head + p->tx_queued) % Z63_SIO_FIFO] = b[0] | (b[1] << 8);
         p->tx_queued++;
         p->sent++;

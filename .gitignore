@@ -1,0 +1,7 @@
+# Upstream QEMU source and build output (recreated per worktree).
+.cache/
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/

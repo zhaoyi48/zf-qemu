@@ -104,6 +104,9 @@
  * stops.
  */
 
+#include "system/address-spaces.h"
+#include "system/memory.h"
+
 #ifndef HW_ARM_NIKON_Z63_NAND_H
 #define HW_ARM_NIKON_Z63_NAND_H
 
@@ -278,7 +281,7 @@ static bool z63_nand_transfer(Z63Nand *n, uint32_t row, bool program)
     buf = g_malloc(len);
     if (program) {
         page = z63_nand_page(n, row, true);
-        cpu_physical_memory_read(pa, buf, len);
+        address_space_read(&address_space_memory, pa, MEMTXATTRS_UNSPECIFIED, buf, len);
         /* Programming only clears bits; a page is set back to 1s by erase. */
         for (unsigned i = 0; i < Z63_NAND_MAIN; i++) {
             page[i] &= buf[i];
@@ -296,7 +299,7 @@ static bool z63_nand_transfer(Z63Nand *n, uint32_t row, bool program)
         } else {
             memset(buf, 0xff, len);
         }
-        cpu_physical_memory_write(pa, buf, len);
+        address_space_write(&address_space_memory, pa, MEMTXATTRS_UNSPECIFIED, buf, len);
     }
     return true;
 }

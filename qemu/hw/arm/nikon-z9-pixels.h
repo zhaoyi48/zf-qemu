@@ -126,6 +126,8 @@ static void raw_histogram_complete(NikonZ9State *s, unsigned source)
 
 #include "nikon-expeed-main-output.h"
 #include "nikon-z9-source-ram.h"
+#include "system/address-spaces.h"
+#include "system/memory.h"
 
 
 /* Read-only bounded gate history, retained across source STOP. */

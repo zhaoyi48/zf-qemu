@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "system/address-spaces.h"
+#include "system/memory.h"
 /* Bounded physical NV16 producer records. Metadata never substitutes for
  * RAM, completion or a guest ACK. Count passes do not release a frame. */
 static bool capture_pool_overlap(uint64_t a, uint64_t n, uint64_t b, uint64_t m)
