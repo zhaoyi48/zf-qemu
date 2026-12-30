@@ -422,7 +422,7 @@ class Session:
         if names is None:
             names = {x['name'] for x in (qmp('qom-list', {'path': '/machine'}) or [])}
         result = {}
-        for prop in ('zf-panel-state', 'zf-toplcd-state', 'mcu-navigation', 'mcu-button', 'mcu-fn', 'mcu-menu',
+        for prop in ('zf-power-state', 'zf-panel-state', 'zf-toplcd-state', 'mcu-navigation', 'mcu-button', 'mcu-fn', 'mcu-menu',
                      'mcu-mode-adc', 'mcu-mode-lever', 'mcu-rotary', 'eye-near',
                      'zf-eye-state', 'zf-aperture-display', 'zf-access-led-state',
                      'zf-charge-lamp-state', 'zf-charge-led-state', 'zf-lens-state', 'zf-retro-dial-profile',

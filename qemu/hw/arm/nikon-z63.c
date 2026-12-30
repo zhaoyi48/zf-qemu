@@ -683,6 +683,15 @@ typedef struct Z63McuWire {
 #define Z63_MCU_WIRES_MAX 16
 
 
+typedef struct ZfWakeSnapshot {
+    unsigned button, navigation, mode_lever, rotary_enabled;
+    bool menu, fn;
+    uint8_t rotary_mask[3];
+    unsigned adc_mode;
+    uint16_t gpio_driven[Z63_STM32_GPIO_PORTS];
+    uint16_t gpio_level[Z63_STM32_GPIO_PORTS];
+} ZfWakeSnapshot;
+
 typedef struct NikonZ63State {
     MachineState parent;
 
@@ -907,6 +916,14 @@ typedef struct NikonZ63State {
     bool zf_video_host_codec; /* explicit host codec diagnostic, not VPU ISA */
     bool zf_video_retained_start; /* existing strict child admission, opt-in */
     bool zf_ccomp_feedback, zf_ccomp_request, zf_ccomp_level;
+    bool zf_standby;             /* EXPEED is in standby, waiting for a key */
+    bool zf_resume_pin;          /* EXPEED port 3 bit 6: power-up is a resume */
+    int64_t zf_standby_since_ns; /* when power-hold dropped: MCU key arming */
+    bool zf_wake_pending;        /* key pressed, waiting for the MCU to arm */
+    bool zf_wake_snap_valid;
+    bool zf_wake_replay;         /* held key replay to the MCU in progress */
+    ZfWakeSnapshot zf_wake_snap, zf_wake_restore;
+    QEMUTimer *zf_wake_timer, *zf_wake_key_timer;
     QEMUTimer *zf_ccomp_timer;
     uint64_t zf_ccomp_requests, zf_ccomp_responses;
 
@@ -2295,6 +2312,9 @@ static uint16_t z63_gpio_board_inputs(NikonZ63State *s, hwaddr addr,
     if (s->zf_ccomp_feedback && addr == 0x00c) {
         value = (value & ~(1u << 7)) | ((uint16_t)s->zf_ccomp_level << 7);
     }
+    if (s->zf_resume_pin && addr == 0x00c) {
+        value |= 1u << 6;
+    }
     if (addr == Z63_USB_VBUS_WORD) {
         value = (value & ~(1u << Z63_USB_VBUS_BIT)) |
                 (s->usb_cable << Z63_USB_VBUS_BIT);
@@ -2398,12 +2418,165 @@ static uint64_t z63_gpio_read(void *opaque, hwaddr addr, unsigned size)
 #define Z63_POWER_HOLD_WORD     0x00c   /* port 3 */
 #define Z63_POWER_HOLD_BIT      (1u << 11)
 
+/* The standby power-down is copied into WorkSRAM's service page
+ * (0x08201000..0x08201fff) and runs there; its final store to port 3 bit 11
+ * is the last instruction before WFI.  The loader's and the emergency
+ * power-off run from their own image addresses instead. */
+static bool z63_power_hold_is_standby(uint64_t pc)
+{
+    return pc >= Z63_ROMPAGE_BASE && pc < Z63_ROMPAGE_BASE + 0x1000;
+}
+
+static void zf_expeed_power_on_on_cpu(CPUState *cs, run_on_cpu_data data)
+{
+    ARMCPU *cpu = ARM_CPU(cs);
+    NikonZ63State *s = NIKON_Z63(data.host_ulong);
+
+    /* Start the secondary cores the way the cold boot did: the firmware
+     * releases each one again from the mailbox.  Keeping the LI CPU3
+     * marker here makes its release fail, and the firmware then powers
+     * straight back down instead of resuming. */
+    s->release_status = 0;
+    cpu_reset(cs);
+    cpu->env.pc = Z63_IMAGE_ENTRY;
+    cpu->power_state = PSCI_ON;
+    cs->halted = false;
+    qemu_cpu_kick(cs);
+}
+
+/* The body MCU does not arm its key wake the instant the EXPEED drops
+ * power-hold: it finishes the power-down and only then starts scanning the
+ * buttons (about 3-4s here; pressing earlier is ignored).  A key pressed in
+ * that window must still wake the camera, so save what was pressed and
+ * replay the contact for the MCU once the arming window has passed. */
+#define ZF_STANDBY_ARM_NS (5LL * 1000000000LL)
+#define ZF_WAKE_KEY_NS    (150LL * 1000000LL)
+
+static void zf_wake_snapshot_save(NikonZ63State *s, ZfWakeSnapshot *snap)
+{
+    Z63Stm32 *m = &s->real_mcu;
+
+    memset(snap, 0, sizeof(*snap));
+    if (!s->real_mcu_built) {
+        return;
+    }
+    snap->button = m->zf_button;
+    snap->menu = m->zf_menu_pressed;
+    snap->navigation = m->zf_navigation;
+    snap->fn = m->zf_fn_pressed;
+    snap->mode_lever = m->zf_mode_lever;
+    snap->rotary_enabled = m->zf_rotary_enabled;
+    memcpy(snap->rotary_mask, m->zf_rotary_mask, sizeof(snap->rotary_mask));
+    snap->adc_mode = m->adc.input[0][1];
+    for (unsigned i = 0; i < Z63_STM32_GPIO_PORTS; i++) {
+        snap->gpio_driven[i] = m->gpio[i].driven;
+        snap->gpio_level[i] = m->gpio[i].level;
+    }
+}
+
+static void zf_wake_snapshot_apply(NikonZ63State *s, const ZfWakeSnapshot *snap)
+{
+    Z63Stm32 *m = &s->real_mcu;
+
+    if (!s->real_mcu_built) {
+        return;
+    }
+    m->zf_button = snap->button;
+    m->zf_menu_pressed = snap->menu;
+    m->zf_navigation = snap->navigation;
+    m->zf_fn_pressed = snap->fn;
+    m->zf_mode_lever = snap->mode_lever;
+    m->zf_rotary_enabled = snap->rotary_enabled;
+    memcpy(m->zf_rotary_mask, snap->rotary_mask, sizeof(snap->rotary_mask));
+    m->adc.input[0][1] = snap->adc_mode;
+    for (unsigned i = 0; i < Z63_STM32_GPIO_PORTS; i++) {
+        m->gpio[i].driven = snap->gpio_driven[i];
+        m->gpio[i].level = snap->gpio_level[i];
+    }
+}
+
+static void zf_wake_key_release_tick(void *opaque)
+{
+    NikonZ63State *s = opaque;
+
+    if (s->zf_wake_replay && s->real_mcu_built) {
+        zf_wake_snapshot_apply(s, &s->zf_wake_restore);
+    }
+    s->zf_wake_replay = false;
+    s->zf_wake_snap_valid = false;
+}
+
+/* A key in standby: the MCU powers the EXPEED back up.  Its start-up reads
+ * port 3 bit 6 high and takes the resume path (DRAM init mode 3), so set
+ * that level and restart CPU0 from the image entry with the secondary cores
+ * held until the boot firmware releases them again. */
+static void zf_wake_do(NikonZ63State *s)
+{
+    if (!s->zf_standby) {
+        return;
+    }
+    s->zf_standby = false;
+    s->zf_wake_pending = false;
+    s->zf_resume_pin = true;
+    if (s->real_mcu_built && s->zf_wake_snap_valid) {
+        zf_wake_snapshot_save(s, &s->zf_wake_restore);
+        zf_wake_snapshot_apply(s, &s->zf_wake_snap);
+        s->zf_wake_replay = true;
+        timer_mod(s->zf_wake_key_timer,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + ZF_WAKE_KEY_NS);
+    }
+    error_report("Z63_POWER: key wake -- powering the EXPEED back up as a "
+                 "resume (port 3 bit 6 high)");
+    async_run_on_cpu(CPU(s->cpu[0]), zf_expeed_power_on_on_cpu,
+                     RUN_ON_CPU_HOST_ULONG((uintptr_t)s));
+}
+
+static void zf_wake_tick(void *opaque)
+{
+    NikonZ63State *s = opaque;
+
+    if (s->zf_wake_pending && s->zf_standby) {
+        zf_wake_do(s);
+    }
+}
+
+static void zf_wake_from_standby(NikonZ63State *s)
+{
+    int64_t now;
+
+    if (!s->zf_standby) {
+        return;
+    }
+    zf_wake_snapshot_save(s, &s->zf_wake_snap);
+    s->zf_wake_snap_valid = true;
+    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (now >= s->zf_standby_since_ns + ZF_STANDBY_ARM_NS) {
+        zf_wake_do(s);
+        return;
+    }
+    if (!s->zf_wake_pending) {
+        s->zf_wake_pending = true;
+        timer_mod(s->zf_wake_timer, s->zf_standby_since_ns + ZF_STANDBY_ARM_NS);
+    }
+}
+
 static void z63_power_hold_dropped(NikonZ63State *s)
 {
+    uint64_t pc = z63_current_pc();
+    bool standby = z63_power_hold_is_standby(pc);
     bool shutdown = !s->power_off || !strcmp(s->power_off, "shutdown");
 
+    if (standby) {
+        s->zf_standby = true;
+        s->zf_standby_since_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        s->zf_wake_pending = false;
+        error_report("Z63_POWER: the EXPEED dropped its power-hold line "
+                     "(GPIO port 3 bit 11, pc=0x%" PRIx64 ") -- entered "
+                     "standby; waiting for a key to wake", pc);
+        return;
+    }
     error_report("Z63_POWER: the EXPEED dropped its power-hold line (GPIO "
-                 "port 3 bit 11, pc=0x%" PRIx64 ") -- %s", z63_current_pc(),
+                 "port 3 bit 11, pc=0x%" PRIx64 ") -- %s", pc,
                  shutdown ? "the camera switched itself off; shutting down "
                             "(power-off=shutdown)"
                           : "power-off=continue, the EXPEED idles");
@@ -5109,6 +5282,9 @@ static void z63_init(MachineState *machine)
         error_report("ZF_CCOMP: explicit virtual GPIO3.12/3.7 peer, 100us response; no physical EX pin mapping");
     }
     z63_touch_init(&s->touch, &s->extint);
+    s->zf_wake_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, zf_wake_tick, s);
+    s->zf_wake_key_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                        zf_wake_key_release_tick, s);
     /* The peer on the other end of instances 0/1: either the synthetic one
      * that answers at the transport level (nikon-z63-mcu.h), or the MCU's
      * own image, run on a Cortex-M4 beside the A53s (nikon-z63-stm32.h).
@@ -6609,6 +6785,9 @@ static void z63_prop_set_touch(Object *obj, const char *value, Error **errp)
     }
     g_free(s->touch_points);
     s->touch_points = g_strdup(value);
+    if (value && *value && strcmp(value, "up")) {
+        zf_wake_from_standby(s);
+    }
 }
 
 static void z63_prop_set_mcu_keys(Object *obj, const char *value,
@@ -6825,6 +7004,9 @@ static void zf_prop_set_menu(Object *obj, bool value, Error **errp)
     }
     s->real_mcu.zf_menu_pressed = value;
     error_report("ZF_MENU_CONTACT: PF1/PF10 %s", value ? "closed" : "open");
+    if (value) {
+        zf_wake_from_standby(s);
+    }
 }
 
 static const char *const zf_navigation_names[] = {
@@ -6857,6 +7039,9 @@ static void zf_prop_set_navigation(Object *obj, const char *value, Error **errp)
     }
     s->real_mcu.zf_navigation = key;
     error_report("ZF_NAVIGATION_CONTACT: %s", value);
+    if (key) {
+        zf_wake_from_standby(s);
+    }
 }
 
 static const char *const zf_mode_lever_names[] = {
@@ -6971,6 +7156,17 @@ static char *zf_prop_get_eye_state(Object *obj, Error **errp)
         s->zf_eye_i2c.written[0x41]?"true":"false",s->zf_eye_i2c.registers[0x41],
         s->zf_eye_i2c.starts,s->zf_eye_i2c.writes,s->zf_eye_i2c.resets,
         s->zf_eye_i2c.unsupported_reads,s->zf_eye_i2c.unsupported_writes);
+}
+
+static char *zf_prop_get_power_state(Object *obj, Error **errp)
+{
+    NikonZ63State *s = NIKON_Z63(obj);
+
+    if (!object_dynamic_cast(obj, MACHINE_TYPE_NAME("nikon-zf"))) {
+        error_setg(errp, "zf-power-state requires the Zf board");
+        return NULL;
+    }
+    return g_strdup(s->zf_standby ? "standby" : "on");
 }
 
 static char *zf_prop_get_panel_state(Object *obj, Error **errp)
@@ -7124,6 +7320,7 @@ static void zf_prop_set_mode_adc(Object *obj, const char *value, Error **errp)
     }
     s->real_mcu.adc.input[0][1] = level;
     error_report("ZF_MODE_ADC: %u", level);
+    zf_wake_from_standby(s);
 }
 
 static char *zf_prop_get_rotary(Object *obj, Error **errp)
@@ -7169,6 +7366,9 @@ static void zf_prop_set_rotary(Object *obj, const char *value, Error **errp)
     s->real_mcu.zf_rotary_mask[slot] = mask;
     s->real_mcu.zf_rotary_enabled |= 1u << slot;
     error_report("ZF_ROTARY_CONTACTS: row%u=%u", rows[slot], mask);
+    if (mask) {
+        zf_wake_from_standby(s);
+    }
 }
 
 static char *zf_prop_get_button(Object *obj, Error **errp)
@@ -7201,6 +7401,9 @@ static void zf_prop_set_button(Object *obj, const char *value, Error **errp)
     }
     s->real_mcu.zf_button = key;
     error_report("ZF_BUTTON_CONTACT: %s", value);
+    if (key) {
+        zf_wake_from_standby(s);
+    }
 }
 
 static void zf_prop_set_dial(Object *obj, const char *value, Error **errp)
@@ -7225,6 +7428,7 @@ static void zf_prop_set_dial(Object *obj, const char *value, Error **errp)
         return;
     }
     z63_mcuin_token(&s->real_mcu, value, true, errp);
+    zf_wake_from_standby(s);
 }
 
 static bool zf_prop_get_fn(Object *obj, Error **errp)
@@ -7241,6 +7445,9 @@ static void zf_prop_set_fn(Object *obj, bool value, Error **errp)
     }
     s->real_mcu.zf_fn_pressed = value;
     error_report("ZF_FN_MODIFIER: %s", value ? "pressed" : "released");
+    if (value) {
+        zf_wake_from_standby(s);
+    }
 }
 
 static char *z63_prop_get_mcu_pins(Object *obj, Error **errp)
@@ -7248,6 +7455,27 @@ static char *z63_prop_get_mcu_pins(Object *obj, Error **errp)
     NikonZ63State *s = NIKON_Z63(obj);
 
     return g_strdup(s->mcu_pins);
+}
+
+/* True when the pins spec drives any line low: only then is the change a
+ * key press worth waking for.  The release that follows (G1=1) must not
+ * overwrite the snapshot taken while it was pressed. */
+static bool zf_pins_drive_low(const char *spec)
+{
+    g_auto(GStrv) items = g_strsplit_set(spec ? spec : "", ",:", -1);
+
+    for (char **it = items; *it; it++) {
+        char c;
+        unsigned pin, level;
+
+        if (!**it) {
+            continue;
+        }
+        if (sscanf(*it, "%c%u=%u", &c, &pin, &level) == 3 && level == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void z63_prop_set_mcu_pins(Object *obj, const char *value, Error **errp)
@@ -7260,12 +7488,14 @@ static void z63_prop_set_mcu_pins(Object *obj, const char *value, Error **errp)
      * machine's pins= does -- e.g. G0=1 / G0=0, the lens-detect line
      * (lenshw_detect_read 0x08035600: PG0 low is a lens on the mount),
      * to take a lens off and put it back. */
-    if (s->real_mcu_built) {
-        z63_stm32_pins(&s->real_mcu, value, errp);
+    if (s->real_mcu_built && z63_stm32_pins(&s->real_mcu, value, errp)) {
         /* GPIO reads already expose PG1/PG13 on MAIN port3 bits4/5.
          * Notify their existing EXT_INT lines just as mcu-keys does. */
         z63_release_contacts(s);
         z63_lens_power(&s->lens);       /* G0: the lens on or off the mount */
+        if (zf_pins_drive_low(value)) {
+            zf_wake_from_standby(s);
+        }
     }
 }
 
@@ -7689,11 +7919,13 @@ static void z63_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "power-off", z63_prop_get_power_off,
                                   z63_prop_set_power_off);
     object_class_property_set_description(oc, "power-off",
-        "What the EXPEED dropping its power-hold line (GPIO port 3 bit 11: "
-        "standby after the standby timer, or a power-off) does: shutdown "
-        "(the default; a guest shutdown, so -action shutdown=pause keeps "
-        "the VM) or continue (log it; the EXPEED idles in WFI and the MCU "
-        "runs on).");
+        "What a full power-off by the EXPEED (its power-hold line, GPIO "
+        "port 3 bit 11, dropped from the loader or the emergency path) "
+        "does: shutdown (the default; a guest shutdown, so -action "
+        "shutdown=pause keeps the VM) or continue (log it; the EXPEED "
+        "idles in WFI and the MCU runs on). The standby power-down from "
+        "the standby timer enters standby instead, reports "
+        "zf-power-state=standby, and wakes on any key.");
     object_class_property_add_str(oc, "mcu-rtc", z63_prop_get_mcu_rtc,
                                   z63_prop_set_mcu_rtc);
     object_class_property_set_description(oc, "mcu-rtc",
@@ -7782,6 +8014,10 @@ static void z63_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc,"eye-near",
         "Zf own digital proximity output: GPIO44 port3/bit13 low=near, EXT_INT13; default far, no GUI state injection");
     object_class_property_add_str(oc,"zf-eye-state",zf_prop_get_eye_state,NULL);
+    object_class_property_add_str(oc,"zf-power-state",zf_prop_get_power_state,NULL);
+    object_class_property_set_description(oc, "zf-power-state",
+        "Read-only Zf power state: on, or standby while the EXPEED waits "
+        "for a key after the standby timer powered the display down");
     object_class_property_add_str(oc,"zf-panel-state",zf_prop_get_panel_state,NULL);
     object_class_property_add_str(oc,"zf-panel-snapshot",NULL,zf_prop_set_panel_snapshot);
     object_class_property_set_description(oc,"zf-panel-snapshot",

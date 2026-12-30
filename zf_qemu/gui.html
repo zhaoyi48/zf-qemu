@@ -90,13 +90,14 @@
     if(pendingLifecycle)return pendingLifecycle;
     const status=typeof p.status==='object'?p.status?.status:p.status;
     if(p.error||status==='capture-error')return '采集异常';
+    if(p.state?.['zf-power-state']==='standby')return '待机';
     if(p.status?.running===true||status==='running')return '运行中';
     return ({'starting':'启动中','stopping':'停止中','stopped':'已停止','not-started':'未启动','paused':'已暂停','shutdown':'已关机','failed':'启动失败'})[status]||'未启动';
   };
   const renderLifecycle=p=>{
     const label=sessionStatus(p),meta=$('meta');meta.textContent=operationError?'操作失败：'+operationError:label;
     meta.classList.toggle('error',!!p.error||!!operationError);meta.title=operationError||p.error||p.run||'';
-    $('start').disabled=!!pendingLifecycle||label==='运行中';$('stop').disabled=!!pendingLifecycle||['未启动','已停止'].includes(label);
+    $('start').disabled=!!pendingLifecycle||['运行中','待机'].includes(label);$('stop').disabled=!!pendingLifecycle||['未启动','已停止'].includes(label);
   };
   const renderImage=(id,entry)=>{const image=$(id);if(entry&&!entry.blank&&entry.v){const src='/api/frame/'+id+'.png?v='+entry.v;if(image.getAttribute('src')!==src)image.src=src}else image.removeAttribute('src')};
   const setActive=(sel,val,attr)=>q(sel).forEach(b=>b.classList.toggle('active',b.dataset[attr]===val));

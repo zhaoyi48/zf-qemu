@@ -142,6 +142,7 @@ uv run python -m zf_qemu web --config /path/to/local-config.json --port 8766
 
 - 非 service-core 的 CPU 执行 `WFE` 时改为让出（yield），不再进入等待 `SEV` 的休眠；避免多核启动阶段 CPU1/CPU2 睡死后 CPU0 卡在多核同步槽位。
 - 移除启动后把 PC5（电源开关关机位）拉高 3 秒再拉低的序列，直接保持 `C5=0`（开机），避免 RTOS 读到关机状态后执行待机下电。
+- 待机计时器自动息屏后，EXPEED 从未映射的 ROM 服务页执行待机下电，模型将其识别为待机（`zf-power-state=standby`）而不是关闭 QEMU；待机下电期间 MCU 继续运行，WebUI 状态显示“待机”。任意按键、快门或旋钮会触发唤醒：EXPEED 置 resume（port 3 bit 6 高）并从镜像入口重新启动，恢复画面；MCU 下电后的按键保护窗口内（约 5 秒）的按键会延迟到窗口结束后重放，不会丢失。
 - 默认 profile 使用 `li-wait-ipc=on` 等待 RTOS 发布 MASTER，确保 LaMainApp IPC 初始化完成；缺少 NAND 模板时由 `li-restage=on` 在交接时重新装载 LI。
 - CPU3 释放后在 `arm_emulate_firmware_reset` 之后重建 hflags，符合 QEMU 11.2 的契约。
 - WebUI 抓帧改为按需快照、持久 QMP 连接、独立帧端点与更短的前端轮询，画面刷新从原 3 FPS 上限提升到最高 30 FPS。

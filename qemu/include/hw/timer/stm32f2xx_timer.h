@@ -116,4 +116,7 @@ struct STM32F2XXTimerState {
 /* An edge on timer input TIn (ti 0..3), for input capture. */
 void stm32f2xx_timer_input(STM32F2XXTimerState *s, unsigned ti, bool level);
 
+/* Retune the timer's clock without losing its counter phase. */
+void stm32f2xx_timer_retune_hz(STM32F2XXTimerState *s, uint64_t freq_hz);
+
 #endif /* HW_STM32F2XX_TIMER_H */

@@ -439,20 +439,13 @@ static void zf_stm32_clock_update(Z63Stm32 *m)
     uint32_t apb2 = (m->rcc[2] >> 13) & 7;
     uint32_t tim1 = p1 * (apb1 >= 4 ? 2 : 1);
     uint32_t tim2 = p2 * (apb2 >= 4 ? 2 : 1);
-    /* The observed Zf boot changes clocks before starting these timers.
-     * Refuse a live retune until phase-preserving timer rescheduling exists. */
+    /* The Zf firmware retunes clocks with timers running both at boot and
+     * on its way into standby. Retune keeps each counter's phase. */
     for (unsigned i = 0; i < 4; i++) {
-        if ((m->tim[i].tim_cr1 & 1) && m->tim[i].freq_hz != tim1) {
-            z63_stm32_stop("ZF_RCC_LIVE_TIMER", 0x40023808, 4, true, m->rcc[2]); return;
-        }
-        m->tim[i].freq_hz = tim1;
+        stm32f2xx_timer_retune_hz(&m->tim[i], tim1);
     }
     for (unsigned i = 0; i < 10; i++) {
-        uint32_t freq = i < 5 ? tim2 : tim1;
-        if ((m->tim_more[i].tim_cr1 & 1) && m->tim_more[i].freq_hz != freq) {
-            z63_stm32_stop("ZF_RCC_LIVE_TIMER", 0x40023808, 4, true, m->rcc[2]); return;
-        }
-        m->tim_more[i].freq_hz = freq;
+        stm32f2xx_timer_retune_hz(&m->tim_more[i], i < 5 ? tim2 : tim1);
     }
     if (clock_get_hz(m->sysclk) != hclk) {
         error_report("ZF_RCC: HCLK=%u APB1=%u APB2=%u Hz (PC 0x%08x)", hclk,p1,p2,z63_stm32_pc());

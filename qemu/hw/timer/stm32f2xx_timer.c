@@ -294,6 +294,28 @@ static void stm32f2xx_timer_set_alarm(STM32F2XXTimerState *s, int64_t now)
     DB_PRINT("Wait Time: %" PRId64 " ticks\n", hit_time);
 }
 
+void stm32f2xx_timer_retune_hz(STM32F2XXTimerState *s, uint64_t freq_hz)
+{
+    int64_t now;
+    uint32_t cnt;
+    bool running;
+
+    if (!freq_hz || s->freq_hz == freq_hz) {
+        return;
+    }
+    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    stm32f2xx_timer_cc_sync(s, now);
+    running = s->tim_cr1 & TIM_CR1_CEN;
+    cnt = running ? stm32f2xx_timer_get_cnt(s, now) : 0;
+    s->freq_hz = freq_hz;
+    if (running) {
+        s->tick_offset = stm32f2xx_ns_to_ticks(s, now) - cnt;
+    }
+    s->cc_seen_ns = now;
+    stm32f2xx_timer_set_alarm(s, now);
+    stm32f2xx_timer_set_cc_alarm(s);
+}
+
 static void stm32f2xx_timer_reset(DeviceState *dev)
 {
     STM32F2XXTimerState *s = STM32F2XXTIMER(dev);
